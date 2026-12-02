@@ -33,9 +33,20 @@ echo ""
 echo "[2/6] 安装到 $INSTALL_DIR ..."
 if [ -d "$INSTALL_DIR/.git" ]; then
   echo "  已存在，更新中 ..."
-  git -C "$INSTALL_DIR" pull --ff-only --quiet
+  # Older installs followed the remote default branch (dev) and missed main releases.
+  # Fetch main explicitly so single-branch clones can migrate without rewriting local branches.
+  #
+  # 旧安装跟随远端默认分支（dev），会漏掉 main 上的发布功能。
+  # 显式拉取 main，让只克隆了 dev 的安装目录也能切换，并保留原有分支历史。
+  git -C "$INSTALL_DIR" fetch --quiet origin main
+  if git -C "$INSTALL_DIR" show-ref --verify --quiet refs/heads/main; then
+    git -C "$INSTALL_DIR" switch --quiet main
+    git -C "$INSTALL_DIR" merge --ff-only --quiet FETCH_HEAD
+  else
+    git -C "$INSTALL_DIR" switch --quiet --no-track -c main FETCH_HEAD
+  fi
 else
-  git clone --depth=1 "$REPO_URL" "$INSTALL_DIR"
+  git clone --depth=1 --branch main "$REPO_URL" "$INSTALL_DIR"
 fi
 echo "  代码就绪"
 

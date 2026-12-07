@@ -219,14 +219,12 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 pip install uv
 ```
 
-### 2. 安装
+### 2. 手动克隆
 
 ```bash
-# 下载项目
+git clone --branch main https://github.com/Aillumine/mitmproxy-mcp.git
 cd mitmproxy-mcp
-
-# 安装依赖
-uv sync
+bash install-skill.sh
 ```
 
 ### 3. 一键安装（推荐）
@@ -237,13 +235,7 @@ uv sync
 curl -fsSL https://raw.githubusercontent.com/Aillumine/mitmproxy-mcp/main/install.sh | bash
 ```
 
-自动完成：clone 到 `~/.mitmproxy-mcp`、安装依赖、配置 MCP、安装用户级 Skill，支持 Cursor、Claude Code、Antigravity。
-
-**本地安装（已 clone 仓库时）：**
-
-```bash
-bash install-skill.sh
-```
+首次运行会将 `main` 克隆到 `~/.mitmproxy-mcp`。再次运行会更新该目录里的 `main`，也会将早期通过一键安装落在 `dev` 的副本切到 `main`。脚本还会安装依赖、配置 MCP 和安装用户级 Skill，支持 Cursor、Claude Code、Antigravity。
 
 ### 4. 手动配置 MCP
 

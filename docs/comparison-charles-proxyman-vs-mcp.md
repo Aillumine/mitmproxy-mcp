@@ -119,6 +119,7 @@ MCP 工具运行在 Cursor 内部，AI 同时能看到：
 
 ```bash
 # 1. 安装项目
+git clone --branch main https://github.com/Aillumine/mitmproxy-mcp.git
 cd mitmproxy-mcp && uv sync
 
 # 2. 配置 Cursor MCP（Cursor Settings → MCP → 添加）

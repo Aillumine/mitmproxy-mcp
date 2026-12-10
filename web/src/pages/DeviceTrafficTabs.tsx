@@ -1,0 +1,61 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { getJson } from '../api';
+
+type CaptureDevice = { ip: string; name?: string; port: number | null; connected: boolean };
+
+export function endpoint(ip: string, port?: number | null) {
+  if (port == null) return ip;
+  return ip.includes(':') ? `[${ip}]:${port}` : `${ip}:${port}`;
+}
+
+function useDeviceData<T>(path: string, delay: number, initial: T) {
+  const [data, setData] = useState(initial);
+  useEffect(() => {
+    let cancelled = false;
+    let timer = 0;
+    async function refresh() {
+      try {
+        const result = await getJson<T>(path);
+        if (!cancelled && result.data) setData(result.data);
+      } catch {
+        // Keep the last inventory during transient control-service outages.
+        //
+        // 控制服务短暂断开时保留上一次设备列表，避免切换到其他设备。
+      } finally {
+        if (!cancelled) timer = window.setTimeout(refresh, delay);
+      }
+    }
+    void refresh();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [path, delay]);
+  return data;
+}
+
+export function DeviceTrafficTabs({ children }: { children: (ip: string | null) => ReactNode }) {
+  const { devices } = useDeviceData('/v1/ui/devices', 2000, { devices: [] as CaptureDevice[] });
+  const names = useDeviceData<Record<string, string>>('/v1/ui/device-names', 30000, {});
+  const [selected, select] = useState<string | null>(null);
+  const tabs = [
+    { ip: null, label: '全部设备' },
+    ...devices.map(({ ip, name, port, connected }) => ({
+      ip,
+      label: `${names[ip] || name || '未知设备'} · ${endpoint(ip, port)} · ${connected ? '已连接' : '已断开'}`,
+    })),
+  ];
+  const current = tabs.some(tab => tab.ip === selected) ? selected : null;
+  return (
+    <div className="traffic">
+      <div className="traffic-kinds" role="tablist" aria-label="抓包设备">
+        {tabs.map(({ ip, label }) => (
+          <button key={ip ?? 'all'} role="tab" aria-selected={ip === current}
+            className={ip === current ? 'kind-tab active' : 'kind-tab'}
+            onClick={() => select(ip)}>{label}</button>
+        ))}
+      </div>
+      {children(current)}
+    </div>
+  );
+}

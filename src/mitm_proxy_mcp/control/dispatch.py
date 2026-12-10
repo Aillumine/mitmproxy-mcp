@@ -84,6 +84,7 @@ async def _call_traffic_list(arguments: dict[str, Any]) -> dict[str, Any]:
         start_time=arguments.get("start_time"),
         end_time=arguments.get("end_time"),
         filter_package=arguments.get("filter_package"),
+        filter_client_ip=arguments.get("filter_client_ip"),
         after_id=arguments.get("after_id"),
     )
 
@@ -100,6 +101,7 @@ async def _call_traffic_search(arguments: dict[str, Any]) -> dict[str, Any]:
     return await _call_sync(
         "mitm_proxy_mcp.tools.traffic_tools",
         "traffic_search",
+        filter_client_ip=arguments.get("filter_client_ip"),
         keyword=arguments["keyword"],
         search_in=arguments.get("search_in"),
         method=arguments.get("method"),

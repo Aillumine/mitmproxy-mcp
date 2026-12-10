@@ -15,6 +15,10 @@ from mitmproxy.net import encoding as net_encoding
 
 from mitm_proxy_mcp.addon.ws_faults import FaultSession, FaultTransport
 from mitm_proxy_mcp.addon.ws_server import MockWebSocketServer, socketio_error
+from mitm_proxy_mcp.core.device_connections import (
+    init_device_schema,
+    reported_device_name,
+)
 from mitm_proxy_mcp.core.throttle import (
     ThrottleConfig,
     host_matches,
@@ -99,7 +103,7 @@ def init_db():
     # 与 core/sqlite_store.py 同样的迁移——addon 是独立进程且先打开数据库，
     # 所以它也必须能升级老文件。
     existing = {row[1] for row in conn.execute("PRAGMA table_info(traffic)")}
-    for name, sql_type in (("client_port", "INTEGER"), ("package", "TEXT")):
+    for name, sql_type in (("client_ip", "TEXT"), ("client_port", "INTEGER"), ("package", "TEXT")):
         if name not in existing:
             conn.execute(f"ALTER TABLE traffic ADD COLUMN {name} {sql_type}")
     # After the migration, or else an old DB has no client_port column yet. The
@@ -110,6 +114,8 @@ def init_db():
     # 放在迁移之后，否则老库还没有 client_port 列。归属采样器每秒按 client_port
     # 更新一次，谁先建表谁就得把索引一起建上——这里是 addon，它比控制服务
     # 更早打开数据库。
+    init_device_schema(conn)
+    conn.execute("DELETE FROM device_connections")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_client_port ON traffic(client_port)")
     conn.commit()
 
@@ -937,13 +943,17 @@ async def response(flow):
         req_body, req_size = _store_payload(req_headers, req_raw, store_req)
 
         conn = _get_traffic_conn()
+        ip = client_ip(flow)
+        name = reported_device_name(req_headers)
+        if ip and name:
+            conn.execute("INSERT OR REPLACE INTO device_names (ip, name) VALUES (?, ?)", (ip, name))
         conn.execute("""
             INSERT OR REPLACE INTO traffic (
                 id, timestamp, method, url, domain, status,
                 resource_type, size, time_ms, request_headers,
                 request_body, request_body_size, response_headers, response_body, error,
-                client_port, timing
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                client_port, client_ip, timing
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             record_id,
             time.time(),
@@ -961,6 +971,7 @@ async def response(flow):
             res_body,
             None,
             client_port(flow),
+            ip or None,
             # Keep capture time for polling; expose actual request start separately.
             #
             # 保留入库时间供轮询使用，另存请求开始时间，避免把响应完成误作触发。
@@ -1026,7 +1037,29 @@ def _stop_ws_faults(flow):
         session.stop()
 
 
+def client_connected(client):
+    if not client.peername:
+        return
+    ip, port = client.peername[:2]
+    with _get_traffic_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO device_connections VALUES (?, ?, ?, ?, ?, 1)",
+            (client.id, ip, port, time.time(), os.getpid()),
+        )
+        # Keep the latest endpoint after disconnect while bounding socket history.
+        #
+        # 断开后保留最近的端口，每台设备仅额外保留一条历史连接。
+        conn.execute("DELETE FROM device_connections WHERE ip = ? AND active = 0", (ip,))
+
+
 def client_disconnected(client):
+    with _get_traffic_conn() as conn:
+        conn.execute("UPDATE device_connections SET active = 0 WHERE id = ?", (client.id,))
+        conn.execute("""DELETE FROM device_connections WHERE active = 0 AND id = ?
+                        AND EXISTS (SELECT 1 FROM device_connections newer
+                                    WHERE newer.ip = device_connections.ip
+                                    AND newer.rowid > device_connections.rowid)""", (client.id,))
+
     for session in list(_ws_fault_sessions.values()):
         if session.flow.client_conn.id == client.id:
             _stop_ws_faults(session.flow)
@@ -1043,6 +1076,8 @@ def websocket_end(flow):
 
 
 def done():
+    with _get_traffic_conn() as conn:
+        conn.execute("UPDATE device_connections SET active = 0")
     for session in list(_ws_fault_sessions.values()):
         session.stop()
     _ws_fault_sessions.clear()
@@ -1101,8 +1136,8 @@ async def websocket_message(flow):
                 id, timestamp, method, url, domain, status,
                 resource_type, size, time_ms, request_headers,
                 request_body, request_body_size, response_headers, response_body, error,
-                client_port, timing
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                client_port, client_ip, timing
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 f"ws-{counter[0]}",
@@ -1121,6 +1156,7 @@ async def websocket_message(flow):
                 None if from_client else content,
                 None,
                 client_port(flow),
+                client_ip(flow) or None,
                 json.dumps({"requestTime": message_time}),
             ),
         )
@@ -1172,8 +1208,8 @@ def tls_failed_client(data):
                 id, timestamp, method, url, domain, status, resource_type,
                 size, time_ms, request_headers, request_body,
                 request_body_size, response_headers, response_body, error,
-                client_port
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                client_port, client_ip
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record_id,
@@ -1192,6 +1228,7 @@ def tls_failed_client(data):
                 None,
                 str(error),
                 client_port(pseudo_flow),
+                client_ip(pseudo_flow) or None,
             ),
         )
         conn.commit()

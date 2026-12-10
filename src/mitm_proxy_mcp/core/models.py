@@ -50,6 +50,7 @@ class TrafficRecord:
     # 按应用归属用：客户端源端口，以及回填出来的包名
     client_port: int | None = None
     package: str | None = None
+    client_ip: str | None = None
 
     def to_summary(self) -> dict[str, Any]:
         """
@@ -76,6 +77,8 @@ class TrafficRecord:
             "time": self.time_ms,
             "error": self.error,
             "package": self.package,
+            "client_ip": self.client_ip,
+            "client_port": self.client_port,
         }
 
     def to_detail(self) -> dict[str, Any]:

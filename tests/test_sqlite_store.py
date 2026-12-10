@@ -205,3 +205,15 @@ def test_legacy_ws_uses_frame_capture_time():
     assert record.to_summary()["request_started_at"] == 10.0
     record.timing = {"requestTime": 3.125}
     assert record.to_summary()["request_started_at"] == 3.125
+
+
+def test_unidentified_history_is_only_in_unfiltered_view(tmp_path):
+    store = SQLiteTrafficStore(tmp_path / "traffic.db")
+    store.add(_record(1, b"shared keyword"))
+    row = _record(2, b"shared keyword")
+    row.client_ip = "192.0.2.3"
+    store.add(row)
+    assert len(store.query()) == 2
+    assert [r.id for r in store.query(filter_client_ip=row.client_ip)] == [row.id]
+    assert [m["request_id"] for m in store.search("keyword", filter_client_ip=row.client_ip)] == [row.id]
+    assert [d["ip"] for d in store.devices()] == [row.client_ip]

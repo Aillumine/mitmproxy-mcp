@@ -680,3 +680,33 @@ def test_ws_frame_persists_message_time_not_handshake(addon, tmp_path, from_clie
     record = store._row_to_record(row)
     assert record.to_summary()["request_started_at"] == 123.456
     assert record.to_summary()["request_started_at"] != flow.request.timestamp_start
+
+
+def test_device_connections_and_scoped_traffic(addon, tmp_path):
+    from types import SimpleNamespace
+
+    from mitm_proxy_mcp.core.sqlite_store import SQLiteTrafficStore
+
+    store = SQLiteTrafficStore(tmp_path / "traffic.db")
+    clients = [
+        SimpleNamespace(id="a1", peername=("192.0.2.1", 5010)),
+        SimpleNamespace(id="a2", peername=("192.0.2.1", 5020)),
+        SimpleNamespace(id="b1", peername=("192.0.2.2", 5010)),
+    ]
+    for client in clients:
+        addon.client_connected(client)
+    assert store.devices() == [
+        {"ip": "192.0.2.1", "port": 5020, "connected": True},
+        {"ip": "192.0.2.2", "port": 5010, "connected": True},
+    ]
+    for client in clients:
+        flow = _http_flow(method="GET", url="https://test.example/path", host="test.example",
+                          content=b"match", response_headers={"content-type": "text/plain"})
+        flow.client_conn = client
+        run(addon.response(flow))
+    assert {r.client_port for r in store.query(filter_client_ip="192.0.2.1")} == {5010, 5020}
+    assert [r["client_ip"] for r in store.search("match", limit=1, filter_client_ip="192.0.2.1")] == ["192.0.2.1"]
+    addon.client_disconnected(clients[1])
+    assert store.devices()[0]["connected"]
+    addon.client_disconnected(clients[0])
+    assert store.devices()[0] == {"ip": "192.0.2.1", "port": 5020, "connected": False}

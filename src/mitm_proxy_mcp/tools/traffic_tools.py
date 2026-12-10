@@ -26,6 +26,7 @@ def traffic_list(
     end_time: float | None = None,
     filter_package: str | None = None,
     after_id: str | None = None,
+    filter_client_ip: str | None = None,
 ) -> dict[str, Any]:
     """
     列出捕获的流量
@@ -68,6 +69,7 @@ def traffic_list(
         end_time=end_time,
         filter_package=filter_package,
         after_id=after_id,
+        filter_client_ip=filter_client_ip,
     )
 
     store_size = len(store)
@@ -121,6 +123,8 @@ def traffic_get_detail(request_id: str) -> dict[str, Any]:
             "resource_type": record.resource_type,
             "response_size": record.size,
             "time_ms": record.time_ms,
+            "client_ip": record.client_ip,
+            "client_port": record.client_port,
             "request_headers": record.request_headers,
             "request_body_size": record.request_body_size or (len(record.request_body) if record.request_body else 0),
             "response_headers": record.response_headers,
@@ -139,6 +143,7 @@ def traffic_search(
     domain: str | None = None,
     context_chars: int = 150,
     limit: int = 10,
+    filter_client_ip: str | None = None,
 ) -> dict[str, Any]:
     """
     搜索流量内容
@@ -171,6 +176,7 @@ def traffic_search(
 
     matches = store.search(
         keyword=keyword,
+        filter_client_ip=filter_client_ip,
         search_in=search_in,
         method=method,
         domain=domain,

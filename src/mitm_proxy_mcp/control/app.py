@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
+from mitm_proxy_mcp.android.device_names import device_names
 from mitm_proxy_mcp.control import webui_dir
 from mitm_proxy_mcp.control.capture_context import get_capture_target
 from mitm_proxy_mcp.control.dispatch import (
@@ -46,6 +47,7 @@ from mitm_proxy_mcp.control.traffic_filter import (
     read_filter,
     write_filter,
 )
+from mitm_proxy_mcp.core.sqlite_store import SQLiteTrafficStore
 from mitm_proxy_mcp.tools.proxy_tools import proxy_status
 
 ToolInvoker = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -131,6 +133,14 @@ def create_app(
             secure=False,
         )
         return {"ok": True}
+
+    @app.get("/v1/ui/devices", dependencies=[Depends(require_token)])
+    def devices() -> dict[str, Any]:
+        return {"devices": SQLiteTrafficStore().devices()}
+
+    @app.get("/v1/ui/device-names", dependencies=[Depends(require_token)])
+    async def names() -> dict[str, str]:
+        return await device_names()
 
     @app.get("/v1/ui/traffic-filter", dependencies=[Depends(require_token)])
     def traffic_filter() -> dict[str, Any]:

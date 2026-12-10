@@ -216,6 +216,10 @@ async def list_tools() -> list[Tool]:
                         "type": "string",
                         "description": "仅返回此请求之后捕获的流量；请求不存在时返回未按此条件过滤的列表",
                     },
+                    "filter_client_ip": {
+                        "type": "string",
+                        "description": "按代理看到的客户端 IP 精确筛选",
+                    },
                     "filter_package": {
                         "type": "string",
                         "description": "按应用包名筛选（需先调用 android_attribute_start）",
@@ -246,6 +250,10 @@ async def list_tools() -> list[Tool]:
                     "keyword": {
                         "type": "string",
                         "description": "搜索关键词",
+                    },
+                    "filter_client_ip": {
+                        "type": "string",
+                        "description": "按代理看到的客户端 IP 精确筛选",
                     },
                     "search_in": {
                         "type": "array",

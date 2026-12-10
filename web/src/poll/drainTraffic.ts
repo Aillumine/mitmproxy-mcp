@@ -10,6 +10,8 @@ export type TrafficRow = {
   size: number;
   time: number;
   error: string | null;
+  client_ip?: string | null;
+  client_port?: number | null;
   package?: string | null;
 };
 

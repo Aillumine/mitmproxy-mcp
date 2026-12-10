@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { DeviceTrafficTabs, endpoint } from './DeviceTrafficTabs';
 import { callTool } from '../api';
 import { HtmlBodyPane } from '../components/HtmlBodyPane';
 import { ImageBodyPane } from '../components/ImageBodyPane';
@@ -80,6 +81,8 @@ type DetailRequest = {
   status: number;
   resource_type: string;
   response_size: number;
+  client_ip?: string | null;
+  client_port?: number | null;
   time_ms: number;
   request_headers: Record<string, string>;
   request_body_size: number;
@@ -109,6 +112,8 @@ type SearchMatch = {
   method: string;
   domain: string;
   response_size: number;
+  client_ip?: string | null;
+  client_port?: number | null;
   package?: string | null;
 };
 
@@ -191,6 +196,8 @@ function matchToRow(match: SearchMatch): TrafficRow {
     //
     // 从 traffic_search 透传过来：包名过滤同样作用于搜索结果，缺了这一列的行
     // 会被当成「别的应用的」隐藏掉。
+    client_ip: match.client_ip,
+    client_port: match.client_port,
     package: match.package ?? null,
   };
 }
@@ -232,7 +239,15 @@ type TrafficProps = {
   onOpenMock?: (ruleId: string) => void;
 };
 
-export default function Traffic({ onOpenMock }: TrafficProps) {
+export default function Traffic(props: TrafficProps) {
+  // Remount the inspector and poll cursor together so late responses from the
+  // previous device cannot populate the selected device's view.
+  //
+  // 切换设备时同时重建详情和轮询游标，避免前一台设备的迟到响应串入当前视图。
+  return <DeviceTrafficTabs>{ip => <DeviceTraffic key={ip ?? 'all'} {...props} ip={ip} />}</DeviceTrafficTabs>;
+}
+
+function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null }) {
   const [rows, setRows] = useState<TrafficRow[]>([]);
   const [urlDraft, setUrlDraft] = useState('');
   const [filterUrl, setFilterUrl] = useState('');
@@ -443,6 +458,7 @@ export default function Traffic({ onOpenMock }: TrafficProps) {
         }) => {
           const page = await callTool<TrafficListPage & ToolEnvelope>('traffic_list', {
             ...args,
+            filter_client_ip: ip,
             ...(filterUrl ? { filter_url: filterUrl } : {}),
             ...(startTime != null ? { start_time: startTime } : {}),
           });
@@ -611,6 +627,7 @@ export default function Traffic({ onOpenMock }: TrafficProps) {
       const result = await callTool<SearchResult>('traffic_search', {
         keyword,
         search_in: ['all'],
+        filter_client_ip: ip,
       });
       if (typeof result.success !== 'boolean') {
         throw new Error(toolError(result, 'control unavailable'));
@@ -661,6 +678,8 @@ export default function Traffic({ onOpenMock }: TrafficProps) {
 
   const summary = detail
     ? {
+        clientIp: detail.client_ip,
+        clientPort: detail.client_port,
         url: detail.url,
         method: detail.method,
         status: detail.status,
@@ -671,6 +690,8 @@ export default function Traffic({ onOpenMock }: TrafficProps) {
       }
     : selectedRow
       ? {
+          clientIp: selectedRow.client_ip,
+          clientPort: selectedRow.client_port,
           url: selectedRow.url,
           method: selectedRow.method,
           status: selectedRow.status,
@@ -1320,6 +1341,9 @@ export default function Traffic({ onOpenMock }: TrafficProps) {
                     <dt>URL</dt>
                     <dd className="mono">{summary.url}</dd>
                   </div>
+                  {summary.clientIp && (
+                    <div><dt>客户端</dt><dd>{endpoint(summary.clientIp, summary.clientPort)}</dd></div>
+                  )}
                   {summaryQueryPairs.length > 0 ? (
                     <div>
                       <dt>Query</dt>

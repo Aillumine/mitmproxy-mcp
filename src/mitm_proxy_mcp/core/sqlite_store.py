@@ -11,6 +11,7 @@ import sqlite3
 from pathlib import Path
 from threading import Lock
 
+from .device_connections import init_device_schema
 from .models import TrafficRecord
 
 # 默认数据库路径
@@ -22,7 +23,7 @@ DEFAULT_DB_PATH = Path("/tmp/mitmproxy-traffic.db")
 #
 # 这里没有迁移框架，而用户已有的 ~/.mitmscope 数据库建于这两列之前。
 # 迁移就是一句 ALTER TABLE——加可空列是瞬时操作，每次启动跑一遍也无妨。
-_ATTRIBUTION_COLUMNS = {"client_port": "INTEGER", "package": "TEXT"}
+_ATTRIBUTION_COLUMNS = {"client_ip": "TEXT", "client_port": "INTEGER", "package": "TEXT"}
 
 
 def _migrate_attribution_columns(conn) -> None:
@@ -97,6 +98,7 @@ class SQLiteTrafficStore:
                 CREATE INDEX IF NOT EXISTS idx_status ON traffic(status)
             """)
             _migrate_attribution_columns(conn)
+            init_device_schema(conn)
             # Must come after the migration — an old DB has no client_port column
             # until then. The attribution sampler runs this UPDATE's WHERE clause
             # once a second; without the index it is a full table scan that has to
@@ -124,8 +126,8 @@ class SQLiteTrafficStore:
                         id, timestamp, method, url, domain, status,
                         resource_type, size, time_ms, request_headers,
                         request_body, request_body_size, response_headers,
-                        response_body, timing, error, client_port, package
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        response_body, timing, error, client_port, package, client_ip
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     record.id,
                     record.timestamp,
@@ -145,6 +147,7 @@ class SQLiteTrafficStore:
                     record.error,
                     record.client_port,
                     record.package,
+                    record.client_ip,
                 ))
                 conn.commit()
 
@@ -176,6 +179,7 @@ class SQLiteTrafficStore:
         end_time: float | None = None,
         filter_package: str | None = None,
         after_id: str | None = None,
+        filter_client_ip: str | None = None,
     ) -> list[TrafficRecord]:
         """
         查询流量记录
@@ -198,6 +202,10 @@ class SQLiteTrafficStore:
 
         conditions = []
         params = []
+
+        if filter_client_ip is not None:
+            conditions.append("client_ip = ?")
+            params.append(filter_client_ip)
 
         if filter_domain:
             # 将通配符转换为 SQL LIKE 模式
@@ -294,6 +302,31 @@ class SQLiteTrafficStore:
                 return self._row_to_record(row)
             return None
 
+    def devices(self) -> list[dict]:
+        # A socket can exist before the first captured response. Prefer its opening
+        # time to response order, which can differ across concurrent connections.
+        #
+        # 首个响应前也要展示设备；并发响应可能乱序，标签端口按建连顺序选择。
+        with self._get_conn() as conn:
+            devices = {
+                row["ip"]: {"ip": row["ip"], "port": row["port"], "connected": False}
+                for row in conn.execute("""SELECT client_ip AS ip, client_port AS port,
+                    MAX(timestamp) FROM traffic WHERE client_ip IS NOT NULL GROUP BY client_ip""")
+            }
+            for row in conn.execute("SELECT * FROM device_connections ORDER BY connected_at, rowid"):
+                device = devices.setdefault(row["ip"], {"ip": row["ip"], "connected": False})
+                device["port"] = row["port"]
+                if row["active"]:
+                    try:
+                        os.kill(row["pid"], 0)
+                    except ProcessLookupError:
+                        continue
+                    device["connected"] = True
+            for row in conn.execute("SELECT ip, name FROM device_names"):
+                if row["ip"] in devices:
+                    devices[row["ip"]]["name"] = row["name"]
+            return sorted(devices.values(), key=lambda device: device["ip"])
+
     def clear(self) -> None:
         """Empty the table and hand the freed pages back to the filesystem.
 
@@ -310,6 +343,8 @@ class SQLiteTrafficStore:
         with self._lock:
             with self._get_conn() as conn:
                 conn.execute("DELETE FROM traffic")
+                conn.execute("DELETE FROM device_names")
+                conn.execute("DELETE FROM device_connections WHERE active = 0")
                 conn.commit()
                 try:
                     conn.execute("VACUUM")
@@ -342,6 +377,7 @@ class SQLiteTrafficStore:
             error=row["error"],
             client_port=row["client_port"],
             package=row["package"],
+            client_ip=row["client_ip"],
         )
 
     def search(
@@ -352,6 +388,7 @@ class SQLiteTrafficStore:
         domain: str | None = None,
         context_chars: int = 150,
         limit: int = 10,
+        filter_client_ip: str | None = None,
     ) -> list[dict]:
         """
         搜索流量记录
@@ -380,6 +417,10 @@ class SQLiteTrafficStore:
         base_conditions = []
         base_params = []
 
+        if filter_client_ip is not None:
+            base_conditions.append("client_ip = ?")
+            base_params.append(filter_client_ip)
+
         if method:
             base_conditions.append("UPPER(method) = UPPER(?)")
             base_params.append(method)
@@ -398,7 +439,7 @@ class SQLiteTrafficStore:
             for field in search_in:
                 if field == "url":
                     sql = f"""
-                        SELECT id, url, method, domain, size, package,
+                        SELECT id, url, method, domain, size, package, client_ip, client_port,
                                'url' as matched_in,
                                url as matched_content
                         FROM traffic
@@ -410,7 +451,7 @@ class SQLiteTrafficStore:
 
                 elif field == "request_headers":
                     sql = f"""
-                        SELECT id, url, method, domain, size, package,
+                        SELECT id, url, method, domain, size, package, client_ip, client_port,
                                'request_headers' as matched_in,
                                request_headers as matched_content
                         FROM traffic
@@ -422,7 +463,7 @@ class SQLiteTrafficStore:
 
                 elif field == "request_body":
                     sql = f"""
-                        SELECT id, url, method, domain, size, package,
+                        SELECT id, url, method, domain, size, package, client_ip, client_port,
                                'request_body' as matched_in,
                                CAST(request_body AS TEXT) as matched_content,
                                LENGTH(request_body) as field_size
@@ -435,7 +476,7 @@ class SQLiteTrafficStore:
 
                 elif field == "response_headers":
                     sql = f"""
-                        SELECT id, url, method, domain, size, package,
+                        SELECT id, url, method, domain, size, package, client_ip, client_port,
                                'response_headers' as matched_in,
                                response_headers as matched_content
                         FROM traffic
@@ -447,7 +488,7 @@ class SQLiteTrafficStore:
 
                 elif field == "response_body":
                     sql = f"""
-                        SELECT id, url, method, domain, size, package,
+                        SELECT id, url, method, domain, size, package, client_ip, client_port,
                                'response_body' as matched_in,
                                CAST(response_body AS TEXT) as matched_content,
                                LENGTH(response_body) as field_size
@@ -490,6 +531,8 @@ class SQLiteTrafficStore:
                         # 界面也会按包名过滤搜索结果，所以每条匹配都得带上这一列
                         # ——上面 5 条 SELECT 都要取它。
                         "package": row["package"],
+                        "client_ip": row["client_ip"],
+                        "client_port": row["client_port"],
                         "matched_in": row["matched_in"],
                         "snippet": snippet,
                         "match_position": match_position,

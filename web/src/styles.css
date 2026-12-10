@@ -237,6 +237,40 @@ button:focus-visible {
   word-break: break-all;
 }
 
+/* Keep device selectors on one scrollable line as clients connect.
+ *
+ * 原先设备与请求类型共用换行布局；设备增多时横向滚动，给请求列表保留高度。
+ */
+.device-tabs {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  padding: 8px 12px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line);
+}
+
+.device-tab {
+  flex: none;
+  white-space: nowrap;
+  padding: 5px 12px;
+  background: var(--bg-2);
+  border-color: #394556;
+}
+
+.device-tab:hover {
+  background: #293444;
+}
+
+.device-tab[aria-selected="true"] {
+  color: #071c19;
+  background: #72cebc;
+  border-color: #8ddacb;
+  font-weight: 600;
+}
+
 .traffic-kinds {
   display: flex;
   flex-wrap: wrap;

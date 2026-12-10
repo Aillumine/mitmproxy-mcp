@@ -48,12 +48,15 @@ if [ -d "$INSTALL_DIR/.git" ]; then
 else
   git clone --depth=1 --branch main "$REPO_URL" "$INSTALL_DIR"
 fi
-echo "  代码就绪"
+echo "  main 版本：$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
 
 # 3. 安装 Python 依赖
 echo ""
 echo "[3/6] 安装 Python 依赖 ..."
-uv sync --quiet --project "$INSTALL_DIR"
+# Install the dependency versions tested with this main revision.
+#
+# 安装 main 当前提交锁定的依赖，确保升级后的控制台与发布版本一致。
+uv sync --locked --quiet --project "$INSTALL_DIR"
 echo "  依赖安装完成"
 
 # 4. 安装 Skill（用户级别）

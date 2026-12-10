@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { getJson } from '../api';
 
 type CaptureDevice = { ip: string; name?: string; port: number | null; connected: boolean };
@@ -46,12 +46,29 @@ export function DeviceTrafficTabs({ children }: { children: (ip: string | null) 
     })),
   ];
   const current = tabs.some(tab => tab.ip === selected) ? selected : null;
+  function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const last = tabs.length - 1;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = index === 0 ? last : index - 1; break;
+      case 'ArrowRight': next = index === last ? 0 : index + 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    select(tabs[next].ip);
+    const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons?.[next]?.focus();
+  }
+
   return (
     <div className="traffic">
-      <div className="traffic-kinds" role="tablist" aria-label="抓包设备">
-        {tabs.map(({ ip, label }) => (
+      <div className="device-tabs" role="tablist" aria-label="抓包设备">
+        {tabs.map(({ ip, label }, index) => (
           <button key={ip ?? 'all'} role="tab" aria-selected={ip === current}
-            className={ip === current ? 'kind-tab active' : 'kind-tab'}
+            className="device-tab" tabIndex={ip === current ? 0 : -1}
+            onKeyDown={event => navigate(event, index)}
             onClick={() => select(ip)}>{label}</button>
         ))}
       </div>

@@ -157,8 +157,29 @@ add_alias_to_shell() {
   fi
 
   if grep -qF "$ALIAS_MARKER" "$rc_file" 2>/dev/null; then
-    # 已存在，更新（路径可能变了）
-    sed -i.bak "/$ALIAS_MARKER/,+1d" "$rc_file" && rm -f "${rc_file}.bak"
+    # Remove only the generated alias pair. The old GNU sed range failed on macOS upgrades.
+    #
+    # 仅移除脚本生成的标记和别名；旧写法依赖 GNU sed，在 macOS 重装时可能留下重复别名。
+    python3 - "$rc_file" "$ALIAS_MARKER" <<'PYALIAS'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+marker = sys.argv[2]
+lines = path.read_bytes().splitlines(keepends=True)
+keep = []
+i = 0
+while i < len(lines):
+    if lines[i].rstrip(b"\r\n") == marker.encode():
+        i += 1
+        if i < len(lines) and lines[i].startswith(b"alias proxy="):
+            i += 1
+    else:
+        keep.append(lines[i])
+        i += 1
+content = b"".join(keep)
+path.write_bytes(content if not content or content.endswith(b"\n") else content + b"\n")
+PYALIAS
   fi
 
   echo "$ALIAS_MARKER" >> "$rc_file"
@@ -188,7 +209,7 @@ echo "MCP server 名称：$MCP_SERVER_NAME"
 echo "安装路径：$INSTALL_DIR"
 echo ""
 echo "下一步："
-echo "  1. 重启 Cursor / Claude Code 使 MCP 生效"
+echo "  1. 升级时先退出旧的 proxy 控制台，再运行新版 proxy；重启使用中的 MCP 客户端以加载新版。"
 echo "  2. 启动代理（二选一）："
 echo ""
 echo "     proxy                # 全局别名，启动控制台网页 + 抓包代理"

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { DeviceTrafficTabs, endpoint } from './DeviceTrafficTabs';
-import { callTool } from '../api';
+import { callTool, clearDeviceTraffic } from '../api';
 import { HtmlBodyPane } from '../components/HtmlBodyPane';
 import { ImageBodyPane } from '../components/ImageBodyPane';
 import { JsonPane } from '../components/JsonPane';
@@ -332,6 +332,8 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
     window.addEventListener('pointerup', onUp);
   }, []);
 
+  const [clearRevision, setClearRevision] = useState(0);
+  const clearRevisionRef = useRef(0);
   const afterIdRef = useRef<string | null>(null);
   const generationRef = useRef(0);
   const selectedIdRef = useRef<string | null>(null);
@@ -444,7 +446,7 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
     const startTime = rangeMinutes > 0 ? Date.now() / 1000 - rangeMinutes * 60 : null;
 
     async function tick() {
-      if (cancelled) return;
+      if (cancelled || clearRevision !== clearRevisionRef.current) return;
       if (document.visibilityState !== 'visible') return;
       if (inFlight) return;
       inFlight = true;
@@ -482,7 +484,7 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
           lagSeconds: activePackage ? PACKAGE_CURSOR_LAG_SECONDS : 0,
           fetchPage,
         });
-        if (cancelled) return;
+        if (cancelled || clearRevision !== clearRevisionRef.current) return;
         const items = withoutConnectTunnels(result.items);
         if (
           listOk &&
@@ -507,7 +509,7 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
             lagSeconds: activePackage ? PACKAGE_CURSOR_LAG_SECONDS : 0,
             fetchPage,
           });
-          if (cancelled) return;
+          if (cancelled || clearRevision !== clearRevisionRef.current) return;
           const rebuilt = withoutConnectTunnels(full.items);
           if (rebuilt.length > 0) {
             replaceOnSuccess = false;
@@ -566,7 +568,7 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
     //
     // activePackage 变化时特意重启轮询：已经在 state 里的行是归属开始之前拿到的，
     // package 还是 null，必须从库里重建列表，而不是就地过滤。
-  }, [mode, filterUrl, activePackage, rangeMinutes]);
+  }, [mode, filterUrl, activePackage, rangeMinutes, clearRevision, ip]);
 
   const selectRow = useCallback((row: TrafficRow) => {
     const generation = ++generationRef.current;
@@ -617,6 +619,7 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
   }, []);
 
   async function submitSearch() {
+    const revision = clearRevisionRef.current;
     const keyword = searchDraft.trim();
     if (!keyword) {
       setMode('live');
@@ -629,6 +632,7 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
         search_in: ['all'],
         filter_client_ip: ip,
       });
+      if (revision !== clearRevisionRef.current) return;
       if (typeof result.success !== 'boolean') {
         throw new Error(toolError(result, 'control unavailable'));
       }
@@ -647,9 +651,12 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
   }
 
   async function clearTraffic() {
-    if (!window.confirm('清空全部流量记录？')) return;
+    const scope = ip === null ? '全部设备' : `设备 ${ip}`;
+    if (!window.confirm(`清空${scope}的全部抓包记录？`)) return;
     try {
-      const result = await callTool<ToolEnvelope>('traffic_clear');
+      const result: ToolEnvelope = ip === null
+        ? await callTool<ToolEnvelope>('traffic_clear')
+        : await clearDeviceTraffic(ip);
       if (result.success === false) {
         setBanner(toolError(result, 'clear failed'));
         return;
@@ -657,6 +664,10 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
       if (typeof result.success !== 'boolean') {
         throw new Error(toolError(result, 'control unavailable'));
       }
+      // Polls and searches started before deletion can still return the deleted rows.
+      //
+      // 清理前发出的轮询和搜索可能迟到，重开轮询并丢弃旧结果，避免已删记录重新出现。
+      setClearRevision(++clearRevisionRef.current);
       afterIdRef.current = null;
       generationRef.current += 1;
       setRows([]);

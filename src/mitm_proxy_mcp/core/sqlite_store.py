@@ -327,6 +327,14 @@ class SQLiteTrafficStore:
                     devices[row["ip"]]["name"] = row["name"]
             return sorted(devices.values(), key=lambda device: device["ip"])
 
+    def clear_device_traffic(self, client_ip: str) -> int:
+        """Delete this peer's requests across all ports and retain its connection state.
+
+        清除该设备各个源端口的抓包记录，保留设备连接状态，后续请求仍出现在原 Tab。
+        """
+        with self._lock, self._get_conn() as conn:
+            return conn.execute("DELETE FROM traffic WHERE client_ip = ?", (client_ip,)).rowcount
+
     def clear(self) -> None:
         """Empty the table and hand the freed pages back to the filesystem.
 

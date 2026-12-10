@@ -138,6 +138,14 @@ def create_app(
     def devices() -> dict[str, Any]:
         return {"devices": SQLiteTrafficStore().devices()}
 
+    @app.delete("/v1/ui/devices/{client_ip}/traffic", dependencies=[Depends(require_token)])
+    def clear_device_traffic(client_ip: str) -> dict[str, Any]:
+        # A separate route keeps scoped deletes from becoming global clears on older servers.
+        #
+        # 设备清理使用独立路由，避免旧版服务忽略参数而执行全量清理。
+        count = SQLiteTrafficStore().clear_device_traffic(client_ip)
+        return {"success": True, "cleared_count": count}
+
     @app.get("/v1/ui/device-names", dependencies=[Depends(require_token)])
     async def names() -> dict[str, str]:
         return await device_names()

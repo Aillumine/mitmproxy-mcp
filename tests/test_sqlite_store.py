@@ -217,3 +217,46 @@ def test_unidentified_history_is_only_in_unfiltered_view(tmp_path):
     assert [r.id for r in store.query(filter_client_ip=row.client_ip)] == [row.id]
     assert [m["request_id"] for m in store.search("keyword", filter_client_ip=row.client_ip)] == [row.id]
     assert [d["ip"] for d in store.devices()] == [row.client_ip]
+
+
+async def test_device_clear_preserves_other_peers_and_mcp_contract(tmp_path, monkeypatch):
+    import json
+
+    from fastapi.testclient import TestClient
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from mitm_proxy_mcp import server
+    from mitm_proxy_mcp.control.app import create_app
+
+    monkeypatch.setenv("MITMPROXY_DB_PATH", str(tmp_path / "traffic.db"))
+    monkeypatch.setattr(server, "_backend", None)
+    monkeypatch.setattr(server, "_backend_resolved", True)
+    store = SQLiteTrafficStore()
+    first, second = "2001:db8::1", "192.0.2.2"
+    for idx, (ip, port) in enumerate([(first, 5000), (first, 5001), (second, 5000), (None, None)]):
+        row = _record(idx, b"shared")
+        row.client_ip, row.client_port = ip, port
+        store.add(row)
+    ui = TestClient(create_app(token="test"))
+    route = f"/v1/ui/devices/{first}/traffic"
+    assert ui.delete(route).status_code == 401
+    ui.headers["Authorization"] = "Bearer test"
+
+    async with create_connected_server_and_client_session(server.server) as mcp:
+        async def call(name, args):
+            result = await mcp.call_tool(name, args)
+            assert not result.isError
+            return json.loads(result.content[0].text)
+
+        assert len((await call("traffic_list", {}))["requests"]) == 4
+        assert ui.delete(route).json()["cleared_count"] == 2
+        assert ui.delete(route).json()["cleared_count"] == 0
+        assert {r["id"] for r in (await call("traffic_list", {}))["requests"]} == {"req-2", "req-3"}
+        assert (await call("traffic_get_detail", {"request_id": "req-2"}))["success"]
+        assert not (await call("traffic_get_detail", {"request_id": "req-0"}))["success"]
+        new_row = _record(4, b"new capture")
+        new_row.client_ip = first
+        store.add(new_row)
+        assert (await call("traffic_search", {"keyword": "new capture"}))["matches"][0]["request_id"] == "req-4"
+        assert (await call("traffic_clear", {}))["cleared_count"] == 3
+        assert (await call("traffic_list", {}))["requests"] == []

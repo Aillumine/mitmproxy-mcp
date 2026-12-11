@@ -11,6 +11,8 @@ import sqlite3
 from pathlib import Path
 from threading import Lock
 
+from mitm_proxy_mcp.control.runtime import is_pid_alive
+
 from .device_connections import init_device_schema
 from .models import TrafficRecord
 
@@ -303,29 +305,27 @@ class SQLiteTrafficStore:
             return None
 
     def devices(self) -> list[dict]:
-        # A socket can exist before the first captured response. Prefer its opening
-        # time to response order, which can differ across concurrent connections.
+        # Traffic outlives its socket. Build tabs from open connections, even before
+        # the first request, and show the latest still-open port for each peer.
         #
-        # 首个响应前也要展示设备；并发响应可能乱序，标签端口按建连顺序选择。
+        # 历史流量比连接保留得更久。只用活动连接生成标签，首个请求前也可见，同一 IP 展示仍在线的最新端口。
         with self._get_conn() as conn:
-            devices = {
-                row["ip"]: {"ip": row["ip"], "port": row["port"], "connected": False}
-                for row in conn.execute("""SELECT client_ip AS ip, client_port AS port,
-                    MAX(timestamp) FROM traffic WHERE client_ip IS NOT NULL GROUP BY client_ip""")
-            }
-            for row in conn.execute("SELECT * FROM device_connections ORDER BY connected_at, rowid"):
-                device = devices.setdefault(row["ip"], {"ip": row["ip"], "connected": False})
-                device["port"] = row["port"]
-                if row["active"]:
-                    try:
-                        os.kill(row["pid"], 0)
-                    except ProcessLookupError:
-                        continue
-                    device["connected"] = True
-            for row in conn.execute("SELECT ip, name FROM device_names"):
-                if row["ip"] in devices:
-                    devices[row["ip"]]["name"] = row["name"]
-            return sorted(devices.values(), key=lambda device: device["ip"])
+            rows = conn.execute("""
+                SELECT c.ip, c.port, c.pid, n.name FROM device_connections c
+                LEFT JOIN device_names n ON n.ip = c.ip
+                WHERE c.active = 1 ORDER BY c.ip, c.connected_at DESC, c.rowid DESC
+            """).fetchall()
+        owners = {row["pid"] for row in rows}
+        live_pids = {pid for pid in owners if is_pid_alive(pid)}
+        devices = {}
+        for row in rows:
+            ip = row["ip"]
+            if ip in devices or row["pid"] not in live_pids:
+                continue
+            devices[ip] = {"ip": ip, "port": row["port"], "connected": True}
+            if row["name"]:
+                devices[ip]["name"] = row["name"]
+        return list(devices.values())
 
     def clear_device_traffic(self, client_ip: str) -> int:
         """Delete this peer's requests across all ports and retain its connection state.

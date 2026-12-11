@@ -40,12 +40,18 @@ export function DeviceTrafficTabs({ children }: { children: (ip: string | null) 
   const [selected, select] = useState<string | null>(null);
   const tabs = [
     { ip: null, label: '全部设备' },
-    ...devices.map(({ ip, name, port, connected }) => ({
+    ...devices.filter(device => device.connected).map(({ ip, name, port }) => ({
       ip,
-      label: `${names[ip] || name || '未知设备'} · ${endpoint(ip, port)} · ${connected ? '已连接' : '已断开'}`,
+      label: `${names[ip] || name || '未知设备'} · ${endpoint(ip, port)} · 已连接`,
     })),
   ];
   const current = tabs.some(tab => tab.ip === selected) ? selected : null;
+  useEffect(() => {
+    // Drop a vanished selection so reconnecting later cannot switch the traffic view.
+    //
+    // 设备下线后回到全部设备，避免它重连或其他设备复用该 IP 时自动切走流量视图。
+    if (selected !== current) select(null);
+  }, [current, selected]);
   function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const last = tabs.length - 1;
     let next: number;

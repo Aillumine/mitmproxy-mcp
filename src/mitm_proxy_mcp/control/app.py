@@ -135,7 +135,11 @@ def create_app(
         return {"ok": True}
 
     @app.get("/v1/ui/devices", dependencies=[Depends(require_token)])
-    def devices() -> dict[str, Any]:
+    def devices(response: Response) -> dict[str, Any]:
+        # A page reload and each poll need the current open sockets.
+        #
+        # 页面刷新和轮询都要读取当下的活动连接，避免浏览器复用旧设备列表。
+        response.headers["Cache-Control"] = "no-store"
         return {"devices": SQLiteTrafficStore().devices()}
 
     @app.delete("/v1/ui/devices/{client_ip}/traffic", dependencies=[Depends(require_token)])

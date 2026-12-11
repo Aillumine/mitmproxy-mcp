@@ -689,9 +689,9 @@ def test_device_connections_and_scoped_traffic(addon, tmp_path):
 
     store = SQLiteTrafficStore(tmp_path / "traffic.db")
     clients = [
-        SimpleNamespace(id="a1", peername=("192.0.2.1", 5010)),
-        SimpleNamespace(id="a2", peername=("192.0.2.1", 5020)),
-        SimpleNamespace(id="b1", peername=("192.0.2.2", 5010)),
+        SimpleNamespace(id="a1", peername=("192.0.2.1", 5010), timestamp_start=1),
+        SimpleNamespace(id="a2", peername=("192.0.2.1", 5020), timestamp_start=2),
+        SimpleNamespace(id="b1", peername=("192.0.2.2", 5010), timestamp_start=3),
     ]
     for client in clients:
         addon.client_connected(client)
@@ -707,6 +707,28 @@ def test_device_connections_and_scoped_traffic(addon, tmp_path):
     assert {r.client_port for r in store.query(filter_client_ip="192.0.2.1")} == {5010, 5020}
     assert [r["client_ip"] for r in store.search("match", limit=1, filter_client_ip="192.0.2.1")] == ["192.0.2.1"]
     addon.client_disconnected(clients[1])
-    assert store.devices()[0]["connected"]
+    assert store.devices()[0] == {"ip": "192.0.2.1", "port": 5010, "connected": True}
     addon.client_disconnected(clients[0])
-    assert store.devices()[0] == {"ip": "192.0.2.1", "port": 5020, "connected": False}
+    assert store.devices() == [{"ip": "192.0.2.2", "port": 5010, "connected": True}]
+    assert len(store.query(filter_client_ip="192.0.2.1")) == 2
+
+
+def test_devicelist_after_addon_reload(addon, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from mitm_proxy_mcp.control.app import create_app
+
+    client = SimpleNamespace(id="live", peername=("192.0.2.5", 6000),
+                             timestamp_start=10, timestamp_end=None)
+    proxy = SimpleNamespace(connections={"live": SimpleNamespace(client=client)})
+    monkeypatch.setattr(addon.ctx, "master", SimpleNamespace(
+        addons=SimpleNamespace(get=lambda name: proxy)), raising=False)
+    addon.running()
+    ui = TestClient(create_app(token="test"), headers={"Authorization": "Bearer test"})
+    inventory = ui.get("/v1/ui/devices")
+    assert inventory.headers["cache-control"] == "no-store"
+    assert inventory.json()["devices"] == [{"ip": "192.0.2.5", "port": 6000, "connected": True}]
+    addon.client_disconnected(client)
+    assert ui.get("/v1/ui/devices").json()["devices"] == []

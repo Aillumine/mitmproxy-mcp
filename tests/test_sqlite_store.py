@@ -216,7 +216,7 @@ def test_unidentified_history_is_only_in_unfiltered_view(tmp_path):
     assert len(store.query()) == 2
     assert [r.id for r in store.query(filter_client_ip=row.client_ip)] == [row.id]
     assert [m["request_id"] for m in store.search("keyword", filter_client_ip=row.client_ip)] == [row.id]
-    assert [d["ip"] for d in store.devices()] == [row.client_ip]
+    assert store.devices() == []
 
 
 async def test_device_clear_preserves_other_peers_and_mcp_contract(tmp_path, monkeypatch):

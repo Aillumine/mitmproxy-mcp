@@ -15,6 +15,7 @@ from mitmproxy.net import encoding as net_encoding
 
 from mitm_proxy_mcp.addon.ws_faults import FaultSession, FaultTransport
 from mitm_proxy_mcp.addon.ws_server import MockWebSocketServer, socketio_error
+from mitm_proxy_mcp.control.runtime import is_pid_alive
 from mitm_proxy_mcp.core.device_connections import (
     init_device_schema,
     reported_device_name,
@@ -115,7 +116,6 @@ def init_db():
     # 更新一次，谁先建表谁就得把索引一起建上——这里是 addon，它比控制服务
     # 更早打开数据库。
     init_device_schema(conn)
-    conn.execute("DELETE FROM device_connections")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_client_port ON traffic(client_port)")
     conn.commit()
 
@@ -1037,28 +1037,47 @@ def _stop_ws_faults(flow):
         session.stop()
 
 
-def client_connected(client):
-    if not client.peername:
-        return
-    ip, port = client.peername[:2]
-    with _get_traffic_conn() as conn:
+def _record_connection(conn, client):
+    if client.peername:
+        ip, port = client.peername[:2]
         conn.execute(
-            "INSERT OR REPLACE INTO device_connections VALUES (?, ?, ?, ?, ?, 1)",
-            (client.id, ip, port, time.time(), os.getpid()),
+            """INSERT OR REPLACE INTO device_connections (id, ip, port, connected_at, pid, active)
+               VALUES (?, ?, ?, ?, ?, 1)""",
+            (client.id, ip, port, client.timestamp_start, os.getpid()),
         )
-        # Keep the latest endpoint after disconnect while bounding socket history.
+
+
+def running():
+    # Clients already accepted when the addon loads will not emit another connect
+    # event. Rebuild this proxy's inventory atomically from its live handlers.
+    #
+    # 插件加载前已接入的客户端不会再次触发建连事件，从当前代理的连接快照一次性恢复在线列表。
+    proxy = ctx.master.addons.get("proxyserver")
+    with _get_traffic_conn() as conn:
+        conn.execute("DELETE FROM device_connections WHERE pid = ? OR active = 0", (os.getpid(),))
+        # A crashed writer cannot send disconnect events. Discard its rows before
+        # a later process can inherit its PID, while preserving other live writers.
         #
-        # 断开后保留最近的端口，每台设备仅额外保留一条历史连接。
-        conn.execute("DELETE FROM device_connections WHERE ip = ? AND active = 0", (ip,))
+        # 异常退出的代理无法上报断开，要清理它遗留的记录，避免后续 PID 复用导致误报。
+        for (pid,) in conn.execute("SELECT DISTINCT pid FROM device_connections").fetchall():
+            if not is_pid_alive(pid):
+                conn.execute("DELETE FROM device_connections WHERE pid = ?", (pid,))
+        for handler in proxy.connections.values():
+            if handler.client.timestamp_end is None:
+                _record_connection(conn, handler.client)
+
+
+def client_connected(client):
+    with _get_traffic_conn() as conn:
+        _record_connection(conn, client)
 
 
 def client_disconnected(client):
     with _get_traffic_conn() as conn:
-        conn.execute("UPDATE device_connections SET active = 0 WHERE id = ?", (client.id,))
-        conn.execute("""DELETE FROM device_connections WHERE active = 0 AND id = ?
-                        AND EXISTS (SELECT 1 FROM device_connections newer
-                                    WHERE newer.ip = device_connections.ip
-                                    AND newer.rowid > device_connections.rowid)""", (client.id,))
+        # Retire only this socket. Other sockets from the same phone can stay open.
+        #
+        # 只移除本次断开的连接，同一台手机的其他活动连接仍要显示。
+        conn.execute("DELETE FROM device_connections WHERE id = ?", (client.id,))
 
     for session in list(_ws_fault_sessions.values()):
         if session.flow.client_conn.id == client.id:
@@ -1077,7 +1096,7 @@ def websocket_end(flow):
 
 def done():
     with _get_traffic_conn() as conn:
-        conn.execute("UPDATE device_connections SET active = 0")
+        conn.execute("DELETE FROM device_connections WHERE pid = ?", (os.getpid(),))
     for session in list(_ws_fault_sessions.values()):
         session.stop()
     _ws_fault_sessions.clear()

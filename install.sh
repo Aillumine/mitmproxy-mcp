@@ -31,19 +31,32 @@ echo "  uv 已就绪: $(uv --version)"
 # 2. 克隆或更新仓库
 echo ""
 echo "[2/6] 安装到 $INSTALL_DIR ..."
-if [ -d "$INSTALL_DIR/.git" ]; then
+if [ -e "$INSTALL_DIR/.git" ]; then
   echo "  已存在，更新中 ..."
   # Older installs followed the remote default branch (dev) and missed main releases.
   # Fetch main explicitly so single-branch clones can migrate without rewriting local branches.
   #
   # 旧安装跟随远端默认分支（dev），会漏掉 main 上的发布功能。
   # 显式拉取 main，让只克隆了 dev 的安装目录也能切换，并保留原有分支历史。
+  # A fast-forward merge can report success when local main is ahead. Install the
+  # fetched revision exactly and leave local commits and tracked edits intact.
+  #
+  # 本地 main 领先时快进合并也可能报告成功。安装前核实目标提交，并保护本地提交及已跟踪文件的改动。
+  if [ -n "$(git -C "$INSTALL_DIR" status --porcelain --untracked-files=no)" ]; then
+    echo "  安装目录有未提交的改动，请先处理或通过 MITMPROXY_MCP_DIR 指定其他目录。" >&2
+    exit 1
+  fi
   git -C "$INSTALL_DIR" fetch --quiet origin main
+  revision=$(git -C "$INSTALL_DIR" rev-parse FETCH_HEAD)
   if git -C "$INSTALL_DIR" show-ref --verify --quiet refs/heads/main; then
+    if ! git -C "$INSTALL_DIR" merge-base --is-ancestor refs/heads/main "$revision"; then
+      echo "  本地 main 含远端以外的提交，请先处理或通过 MITMPROXY_MCP_DIR 指定其他目录。" >&2
+      exit 1
+    fi
     git -C "$INSTALL_DIR" switch --quiet main
-    git -C "$INSTALL_DIR" merge --ff-only --quiet FETCH_HEAD
+    git -C "$INSTALL_DIR" merge --ff-only --quiet "$revision"
   else
-    git -C "$INSTALL_DIR" switch --quiet --no-track -c main FETCH_HEAD
+    git -C "$INSTALL_DIR" switch --quiet --no-track -c main "$revision"
   fi
 else
   git clone --depth=1 --branch main "$REPO_URL" "$INSTALL_DIR"
@@ -90,12 +103,10 @@ add_mcp_entry() {
   local config_file="$1"
   local ide_name="$2"
 
-  python3 - <<PYEOF
+  python3 - "$config_file" "$MCP_SERVER_NAME" "$INSTALL_DIR" <<'PYEOF'
 import json, os, sys
 
-config_file  = "$config_file"
-server_name  = "$MCP_SERVER_NAME"
-install_dir  = "$INSTALL_DIR"
+config_file, server_name, install_dir = sys.argv[1:]
 
 os.makedirs(os.path.dirname(os.path.abspath(config_file)), exist_ok=True)
 
@@ -109,18 +120,11 @@ if os.path.exists(config_file):
 
 servers = config.setdefault("mcpServers", {})
 
-if server_name in servers:
-    # 更新 directory 指向当前安装路径
-    servers[server_name]["args"] = ["--directory", install_dir, "run", "mitmproxy-mcp"]
-    with open(config_file, "w") as f:
-        json.dump(config, f, indent=2)
-    print(f"  已更新 {config_file}")
-    sys.exit(0)
-
-servers[server_name] = {
-    "command": "uv",
-    "args": ["--directory", install_dir, "run", "mitmproxy-mcp"]
-}
+# Refresh the executable and project path together when upgrading an existing entry.
+#
+# 升级已有配置时同时更新启动命令和项目路径，避免 IDE 继续运行旧版本。
+entry = servers.setdefault(server_name, {})
+entry.update(command="uv", args=["--directory", install_dir, "run", "mitmproxy-mcp"])
 
 with open(config_file, "w") as f:
     json.dump(config, f, indent=2)

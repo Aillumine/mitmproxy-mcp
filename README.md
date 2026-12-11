@@ -227,6 +227,8 @@ cd mitmproxy-mcp
 bash install-skill.sh
 ```
 
+手动安装会先把克隆目录更新到远端 `main`，再按该提交的 `uv.lock` 安装依赖和随仓库发布的网页。再次执行同一命令即可升级。如果需要保留开发目录中的改动，可通过 `MITMPROXY_MCP_DIR` 指定独立安装目录。
+
 ### 3. 一键安装（推荐）
 
 **远程安装（无需手动 clone，直接运行）：**

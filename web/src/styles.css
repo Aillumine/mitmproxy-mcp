@@ -768,13 +768,19 @@ button:focus-visible {
 .json-pane-toolbar {
   display: flex;
   gap: 8px;
+  background: var(--bg-1);
+}
+
+.json-pane:not(:has(.cm-search)) > .json-pane-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
 }
 
 .json-pane-prefix {
   margin: 0;
 }
 
-.json-pane-fallback,
 .json-pane .json-view {
   margin: 0;
   padding: 8px;

@@ -50,7 +50,10 @@ async def run(action: str, directory: Path | None = None) -> dict:
         return state
     start = action in ("start", "startup", "enable")
     try:
-        client = await resolve_backend(launch=start)
+        # Opening the console only needs the UI server, even if capture is disabled.
+        #
+        # 以前只能启动抓包才能打开离线控制台。查看历史记录只需控制服务，保留停止状态。
+        client = await resolve_backend(launch=start or action == "console")
         if client is None:
             return state
         info = read_runtime()
@@ -88,6 +91,7 @@ def main() -> None:
         "action",
         choices=(
             "status",
+            "console",
             "startup",
             "start",
             "enable",

@@ -115,3 +115,29 @@ async def test_unavailable_service_can_still_disable_auto_start(desktop):
     state = await desktop.run("disable")
     assert not state["autoStart"] and not state["running"]
     assert state["url"] is None
+
+
+@pytest.mark.asyncio
+async def test_open_console_does_not_start_capture_when_stopped(desktop, monkeypatch):
+    await desktop.run("disable")
+    client = AsyncMock()
+    client.base_url = "http://127.0.0.1:20001"
+    client.call_tool.return_value = {"running": False}
+    desktop.resolve_backend.return_value = client
+    runtime = RuntimeInfo(
+        1,
+        1,
+        client.base_url,
+        "fixture",
+        str(paths.traffic_db_path()),
+        str(paths.mock_db_path()),
+        8888,
+        "device",
+        "today",
+    )
+    monkeypatch.setattr(desktop, "read_runtime", lambda: runtime)
+    state = await desktop.run("console")
+    desktop.resolve_backend.assert_awaited_with(launch=True)
+    client.call_tool.assert_awaited_once_with("proxy_status", {})
+    assert state["url"] == client.base_url
+    assert not state["running"] and not state["autoStart"]

@@ -150,6 +150,11 @@ def create_app(
         count = SQLiteTrafficStore().clear_device_traffic(client_ip)
         return {"success": True, "cleared_count": count}
 
+    @app.delete("/v1/ui/devices/{client_ip}", dependencies=[Depends(require_token)])
+    def remove_device(client_ip: str) -> dict[str, Any]:
+        count = SQLiteTrafficStore().remove_device(client_ip)
+        return {"success": True, "cleared_count": count}
+
     @app.get("/v1/ui/device-names", dependencies=[Depends(require_token)])
     async def names() -> dict[str, str]:
         return await device_names()

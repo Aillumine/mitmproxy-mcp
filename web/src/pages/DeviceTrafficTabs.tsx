@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { getJson } from '../api';
+import { deleteDevice, getJson } from '../api';
 
 type CaptureDevice = { ip: string; name?: string; port: number | null; connected: boolean };
 
@@ -31,27 +31,48 @@ function useDeviceData<T>(path: string, delay: number, initial: T) {
       window.clearTimeout(timer);
     };
   }, [path, delay]);
-  return data;
+  return [data, setData] as const;
 }
 
-export function DeviceTrafficTabs({ children }: { children: (ip: string | null) => ReactNode }) {
-  const { devices } = useDeviceData('/v1/ui/devices', 2000, { devices: [] as CaptureDevice[] });
-  const names = useDeviceData<Record<string, string>>('/v1/ui/device-names', 30000, {});
+export function DeviceTrafficTabs({
+  children,
+}: {
+  children: (ip: string | null, revision: number) => ReactNode;
+}) {
+  const [{ devices }, setInventory] = useDeviceData('/v1/ui/devices', 2000, {
+    devices: [] as CaptureDevice[],
+  });
+  const [names] = useDeviceData<Record<string, string>>('/v1/ui/device-names', 30000, {});
   const [selected, select] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
   const tabs = [
     { ip: null, label: '全部设备' },
-    ...devices.filter(device => device.connected).map(({ ip, name, port }) => ({
+    ...devices.map(({ ip, name, port }) => ({
       ip,
-      label: `${names[ip] || name || '未知设备'} · ${endpoint(ip, port)} · 已连接`,
+      label: `${names[ip] || name || '未知设备'} · ${endpoint(ip, port)}`,
     })),
   ];
   const current = tabs.some(tab => tab.ip === selected) ? selected : null;
   useEffect(() => {
-    // Drop a vanished selection so reconnecting later cannot switch the traffic view.
-    //
-    // 设备下线后回到全部设备，避免它重连或其他设备复用该 IP 时自动切走流量视图。
     if (selected !== current) select(null);
   }, [current, selected]);
+
+  async function handleDelete(ip: string) {
+    if (deleting === ip) return;
+    setDeleting(ip);
+    try {
+      await deleteDevice(ip);
+      setInventory(prev => ({
+        devices: prev.devices.filter(device => device.ip !== ip),
+      }));
+      if (selected === ip) select(null);
+      setRevision(prev => prev + 1);
+    } finally {
+      setDeleting(prev => (prev === ip ? null : prev));
+    }
+  }
+
   function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const last = tabs.length - 1;
     let next: number;
@@ -64,7 +85,8 @@ export function DeviceTrafficTabs({ children }: { children: (ip: string | null) 
     }
     event.preventDefault();
     select(tabs[next].ip);
-    const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    const list = event.currentTarget.closest('[role="tablist"]');
+    const buttons = list?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
     buttons?.[next]?.focus();
   }
 
@@ -72,13 +94,49 @@ export function DeviceTrafficTabs({ children }: { children: (ip: string | null) 
     <div className="traffic">
       <div className="device-tabs" role="tablist" aria-label="抓包设备">
         {tabs.map(({ ip, label }, index) => (
-          <button key={ip ?? 'all'} role="tab" aria-selected={ip === current}
-            className="device-tab" tabIndex={ip === current ? 0 : -1}
-            onKeyDown={event => navigate(event, index)}
-            onClick={() => select(ip)}>{label}</button>
+          ip === null ? (
+            <button
+              key="all"
+              role="tab"
+              aria-selected={current === null}
+              className="device-tab"
+              tabIndex={current === null ? 0 : -1}
+              onKeyDown={event => navigate(event, index)}
+              onClick={() => select(null)}
+            >
+              {label}
+            </button>
+          ) : (
+            <div
+              key={ip}
+              className="device-tab-item"
+              data-selected={ip === current ? 'true' : undefined}
+            >
+              <button
+                role="tab"
+                aria-selected={ip === current}
+                className="device-tab"
+                tabIndex={ip === current ? 0 : -1}
+                onKeyDown={event => navigate(event, index)}
+                onClick={() => select(ip)}
+              >
+                {label}
+              </button>
+              <button
+                type="button"
+                className="device-tab-close"
+                aria-label={`删除设备 ${ip}`}
+                title="删除该设备及其全部抓包数据"
+                disabled={deleting === ip}
+                onClick={() => void handleDelete(ip)}
+              >
+                ×
+              </button>
+            </div>
+          )
         ))}
       </div>
-      {children(current)}
+      {children(current, revision)}
     </div>
   );
 }

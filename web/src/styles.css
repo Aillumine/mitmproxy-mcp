@@ -252,6 +252,26 @@ button:focus-visible {
   border-bottom: 1px solid var(--line);
 }
 
+.device-tab-item {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+  border-radius: 6px;
+  border: 1px solid #394556;
+  background: var(--bg-2);
+  overflow: hidden;
+}
+
+.device-tab-item:hover {
+  background: #293444;
+}
+
+.device-tab-item[data-selected="true"] {
+  color: #071c19;
+  background: #72cebc;
+  border-color: #8ddacb;
+}
+
 .device-tab {
   flex: none;
   white-space: nowrap;
@@ -269,6 +289,51 @@ button:focus-visible {
   background: #72cebc;
   border-color: #8ddacb;
   font-weight: 600;
+}
+
+.device-tab-item .device-tab {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding-right: 6px;
+}
+
+.device-tab-item .device-tab:hover {
+  background: transparent;
+}
+
+.device-tab-item .device-tab[aria-selected="true"] {
+  color: #071c19;
+  background: transparent;
+}
+
+.device-tab-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px 0 4px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.device-tab-close:hover {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.14);
+}
+
+.device-tab-item[data-selected="true"] .device-tab-close {
+  color: rgba(7, 28, 25, 0.72);
+}
+
+.device-tab-item[data-selected="true"] .device-tab-close:hover {
+  color: #7f1d1d;
+  background: rgba(127, 29, 29, 0.14);
 }
 
 .traffic-kinds {

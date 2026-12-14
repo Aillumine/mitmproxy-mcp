@@ -709,8 +709,15 @@ def test_device_connections_and_scoped_traffic(addon, tmp_path):
     addon.client_disconnected(clients[1])
     assert store.devices()[0] == {"ip": "192.0.2.1", "port": 5010, "connected": True}
     addon.client_disconnected(clients[0])
-    assert store.devices() == [{"ip": "192.0.2.2", "port": 5010, "connected": True}]
+    # Disconnected peer stays visible until explicitly removed by the user.
+    assert store.devices() == [
+        {"ip": "192.0.2.1", "port": 5010, "connected": False},
+        {"ip": "192.0.2.2", "port": 5010, "connected": True},
+    ]
     assert len(store.query(filter_client_ip="192.0.2.1")) == 2
+    assert store.remove_device("192.0.2.1") == 2
+    assert store.devices() == [{"ip": "192.0.2.2", "port": 5010, "connected": True}]
+    assert store.query(filter_client_ip="192.0.2.1") == []
 
 
 def test_devicelist_after_addon_reload(addon, monkeypatch):
@@ -731,4 +738,12 @@ def test_devicelist_after_addon_reload(addon, monkeypatch):
     assert inventory.headers["cache-control"] == "no-store"
     assert inventory.json()["devices"] == [{"ip": "192.0.2.5", "port": 6000, "connected": True}]
     addon.client_disconnected(client)
+    assert ui.get("/v1/ui/devices").json()["devices"] == [
+        {"ip": "192.0.2.5", "port": 6000, "connected": False}
+    ]
+    addon.done()
+    assert ui.get("/v1/ui/devices").json()["devices"] == [
+        {"ip": "192.0.2.5", "port": 6000, "connected": False}
+    ]
+    assert ui.delete("/v1/ui/devices/192.0.2.5").json() == {"success": True, "cleared_count": 0}
     assert ui.get("/v1/ui/devices").json()["devices"] == []

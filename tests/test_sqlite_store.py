@@ -216,6 +216,8 @@ def test_unidentified_history_is_only_in_unfiltered_view(tmp_path):
     assert len(store.query()) == 2
     assert [r.id for r in store.query(filter_client_ip=row.client_ip)] == [row.id]
     assert [m["request_id"] for m in store.search("keyword", filter_client_ip=row.client_ip)] == [row.id]
+    assert store.devices() == [{"ip": "192.0.2.3", "port": None, "connected": False}]
+    assert store.remove_device("192.0.2.3") == 1
     assert store.devices() == []
 
 

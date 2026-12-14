@@ -34,3 +34,14 @@ export async function clearDeviceTraffic(ip: string): Promise<{ success: boolean
   if (!response.ok) throw new Error(`设备流量清理失败（HTTP ${response.status}）`);
   return response.json();
 }
+
+export async function deleteDevice(
+  ip: string,
+): Promise<{ success: boolean; cleared_count: number }> {
+  const response = await fetch(`/v1/ui/devices/${encodeURIComponent(ip)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+  if (!response.ok) throw new Error(`删除设备失败（HTTP ${response.status}）`);
+  return response.json();
+}

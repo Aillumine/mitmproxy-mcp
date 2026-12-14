@@ -244,7 +244,11 @@ export default function Traffic(props: TrafficProps) {
   // previous device cannot populate the selected device's view.
   //
   // 切换设备时同时重建详情和轮询游标，避免前一台设备的迟到响应串入当前视图。
-  return <DeviceTrafficTabs>{ip => <DeviceTraffic key={ip ?? 'all'} {...props} ip={ip} />}</DeviceTrafficTabs>;
+  return (
+    <DeviceTrafficTabs>
+      {(ip, revision) => <DeviceTraffic key={`${ip ?? 'all'}-${revision}`} {...props} ip={ip} />}
+    </DeviceTrafficTabs>
+  );
 }
 
 function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null }) {

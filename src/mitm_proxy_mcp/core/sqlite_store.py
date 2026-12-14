@@ -305,27 +305,34 @@ class SQLiteTrafficStore:
             return None
 
     def devices(self) -> list[dict]:
-        # Traffic outlives its socket. Build tabs from open connections, even before
-        # the first request, and show the latest still-open port for each peer.
+        # Keep every device that has connected or has captured traffic until the
+        # user explicitly deletes it, preferring any still-open socket's port.
         #
-        # 历史流量比连接保留得更久。只用活动连接生成标签，首个请求前也可见，同一 IP 展示仍在线的最新端口。
+        # 只要连接过或存在抓包数据的设备都会一直展示，直到用户手动删除；同一 IP 优先展示仍在线的最新端口。
         with self._get_conn() as conn:
-            rows = conn.execute("""
-                SELECT c.ip, c.port, c.pid, n.name FROM device_connections c
-                LEFT JOIN device_names n ON n.ip = c.ip
-                WHERE c.active = 1 ORDER BY c.ip, c.connected_at DESC, c.rowid DESC
-            """).fetchall()
-        owners = {row["pid"] for row in rows}
-        live_pids = {pid for pid in owners if is_pid_alive(pid)}
-        devices = {}
-        for row in rows:
+            devices = {
+                row["ip"]: {"ip": row["ip"], "port": row["port"], "connected": False}
+                for row in conn.execute(
+                    """SELECT client_ip AS ip, client_port AS port, MAX(timestamp)
+                       FROM traffic WHERE client_ip IS NOT NULL GROUP BY client_ip"""
+                )
+            }
+            conn_rows = conn.execute(
+                """SELECT ip, port, pid, active FROM device_connections
+                   ORDER BY active ASC, connected_at ASC, rowid ASC"""
+            ).fetchall()
+            name_rows = conn.execute("SELECT ip, name FROM device_names").fetchall()
+        live_pids = {row["pid"] for row in conn_rows if row["active"] and is_pid_alive(row["pid"])}
+        for row in conn_rows:
             ip = row["ip"]
-            if ip in devices or row["pid"] not in live_pids:
-                continue
-            devices[ip] = {"ip": ip, "port": row["port"], "connected": True}
-            if row["name"]:
-                devices[ip]["name"] = row["name"]
-        return list(devices.values())
+            device = devices.setdefault(ip, {"ip": ip, "port": row["port"], "connected": False})
+            device["port"] = row["port"]
+            if row["active"] and row["pid"] in live_pids:
+                device["connected"] = True
+        for row in name_rows:
+            if row["ip"] in devices:
+                devices[row["ip"]]["name"] = row["name"]
+        return sorted(devices.values(), key=lambda device: device["ip"])
 
     def clear_device_traffic(self, client_ip: str) -> int:
         """Delete this peer's requests across all ports and retain its connection state.
@@ -334,6 +341,19 @@ class SQLiteTrafficStore:
         """
         with self._lock, self._get_conn() as conn:
             return conn.execute("DELETE FROM traffic WHERE client_ip = ?", (client_ip,)).rowcount
+
+    def remove_device(self, client_ip: str) -> int:
+        """Remove a device tab and all of its stored traffic and metadata.
+
+        删除设备及其全部抓包数据和元信息；后续若该设备再次产生流量或连接会自动重新出现。
+        """
+        with self._lock, self._get_conn() as conn:
+            cleared = conn.execute(
+                "DELETE FROM traffic WHERE client_ip = ?", (client_ip,)
+            ).rowcount
+            conn.execute("DELETE FROM device_connections WHERE ip = ?", (client_ip,))
+            conn.execute("DELETE FROM device_names WHERE ip = ?", (client_ip,))
+            return cleared
 
     def clear(self) -> None:
         """Empty the table and hand the freed pages back to the filesystem.

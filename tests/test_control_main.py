@@ -76,6 +76,17 @@ def test_main_writes_runtime_and_configures_databases(monkeypatch, tmp_path, cap
     open_browser.assert_not_called()
     assert "UI: http://127.0.0.1:18765/" in capsys.readouterr().out
 
+    from mitm_proxy_mcp.control.paths import DesktopPreferences
+
+    target = tmp_path / "captures"
+    target.mkdir()
+    DesktopPreferences(directory=str(target)).save()
+    main.main([])
+    assert written[-1].traffic_db == str(target / "traffic.db")
+    assert written[-1].mock_db == str(target / "mock.db")
+    assert os.environ["MITMPROXY_DB_PATH"] == written[-1].traffic_db
+    assert os.environ["MITMPROXY_MOCK_DB_PATH"] == written[-1].mock_db
+
 
 def test_main_open_flag_opens_browser(monkeypatch, tmp_path):
     """--open 时调用 webbrowser.open(base_url)。"""

@@ -220,6 +220,7 @@ async def test_resolve_launches_then_polls_until_runtime_is_healthy(
     from mitm_proxy_mcp.bridge.discovery import resolve_backend
 
     info = _runtime()
+    monkeypatch.setenv("HOME", str(tmp_path))
     reads = iter([None, info])
     launched: list[object] = []
 
@@ -263,7 +264,7 @@ async def test_resolve_ignores_runtime_of_dead_process(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_resolve_logs_warning_when_launch_fails(monkeypatch):
+async def test_resolve_logs_warning_when_launch_fails(monkeypatch, tmp_path):
     """无法拉起控制服务时留下告警日志，而不是静默降级。"""
     from loguru import logger
 
@@ -272,6 +273,7 @@ async def test_resolve_logs_warning_when_launch_fails(monkeypatch):
     monkeypatch.setattr("mitm_proxy_mcp.bridge.discovery.read_runtime", lambda: None)
     monkeypatch.setattr("mitm_proxy_mcp.bridge.discovery._launch_control", lambda: None)
 
+    monkeypatch.setenv("HOME", str(tmp_path))
     messages: list[str] = []
     sink_id = logger.add(lambda message: messages.append(message), level="WARNING")
     try:
@@ -318,3 +320,57 @@ def test_launch_control_uses_uv_project_root_and_appends_to_control_log(
     assert launches[0][1]["cwd"] == tmp_path
     assert launches[0][1]["start_new_session"] is True
     assert log_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_desktop_and_mcp_share_one_startup(monkeypatch, tmp_path):
+    from mitm_proxy_mcp.bridge import discovery
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    launches = []
+    info = _runtime()
+    monkeypatch.setattr(discovery, "read_runtime", lambda: info if launches else None)
+    monkeypatch.setattr(
+        discovery, "_launch_control", lambda: launches.append(1) or object()
+    )
+    monkeypatch.setattr(discovery, "POLL_INTERVAL_S", 0)
+
+    async def healthy(self):
+        return True
+
+    monkeypatch.setattr(discovery.ControlClient, "health", healthy)
+    clients = await asyncio.gather(
+        discovery.resolve_backend(), discovery.resolve_backend()
+    )
+    assert all(clients)
+    assert launches == [1]
+
+    async def unhealthy(self):
+        return False
+
+    monkeypatch.setattr(discovery.ControlClient, "health", unhealthy)
+    assert await discovery.resolve_backend(timeout_s=0) is None
+    assert launches == [1]
+
+
+@pytest.mark.asyncio
+async def test_mcp_lifetime_reuses_client_and_closes_it(monkeypatch):
+    from mitm_proxy_mcp.bridge import client
+
+    sessions = []
+
+    class FakeClient(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(
+                transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})),
+                **kwargs,
+            )
+            sessions.append(self)
+
+    monkeypatch.setattr(client.httpx, "AsyncClient", FakeClient)
+    backend = client.ControlClient.from_runtime(_runtime())
+    async with client.connection_pool():
+        await backend.call_tool("proxy_status", {})
+        await backend.call_tool("proxy_status", {})
+        assert len(sessions) == 1 and not sessions[0].is_closed
+    assert sessions[0].is_closed

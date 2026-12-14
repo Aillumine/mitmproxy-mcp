@@ -19,10 +19,9 @@ import uvicorn
 from mitm_proxy_mcp.control.app import create_app
 from mitm_proxy_mcp.control.capture_context import get_capture_target
 from mitm_proxy_mcp.control.paths import (
+    DesktopPreferences,
     ensure_mitmscope_dir,
-    mock_db_path,
     throttle_json_path,
-    traffic_db_path,
 )
 from mitm_proxy_mcp.control.runtime import (
     RuntimeInfo,
@@ -112,8 +111,12 @@ def main(argv: list[str] | None = None) -> None:
     """初始化本地状态、启动 Uvicorn，并在退出时清理。"""
     args = parse_args(argv)
     ensure_mitmscope_dir()
-    traffic_db = traffic_db_path()
-    mock_db = mock_db_path()
+    # Both stores must use one selection even if Settings changes during startup.
+    #
+    # 原先两个库固定放在默认目录。启动时只读一次设置，避免切换目录时两个库分离。
+    directory = DesktopPreferences.read().checked_database_dir()
+    traffic_db = directory / "traffic.db"
+    mock_db = directory / "mock.db"
     os.environ["MITMPROXY_DB_PATH"] = str(traffic_db)
     os.environ["MITMPROXY_MOCK_DB_PATH"] = str(mock_db)
     os.environ["MITMPROXY_THROTTLE_PATH"] = str(throttle_json_path())

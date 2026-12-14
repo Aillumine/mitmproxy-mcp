@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +26,22 @@ def call_timeout() -> httpx.Timeout:
         write=CONNECT_TIMEOUT_S,
         pool=CONNECT_TIMEOUT_S,
     )
+
+
+_pool: ContextVar[httpx.AsyncClient | None] = ContextVar("control_pool", default=None)
+
+
+@asynccontextmanager
+async def connection_pool():
+    # Reuse connections per MCP session without caching controller credentials.
+    #
+    # 以前每次查询都重新建连接。现在只在当前 MCP 会话里复用连接，认证信息仍按请求传递。
+    async with httpx.AsyncClient(timeout=call_timeout(), trust_env=False) as client:
+        token = _pool.set(client)
+        try:
+            yield client
+        finally:
+            _pool.reset(token)
 
 
 def _error_payload(response: httpx.Response) -> dict[str, Any] | None:
@@ -68,7 +86,7 @@ class ControlClient:
         """检查控制服务是否可用。"""
         try:
             async with httpx.AsyncClient(
-                headers=self._headers, timeout=HEALTH_TIMEOUT_S
+                headers=self._headers, timeout=HEALTH_TIMEOUT_S, trust_env=False
             ) as client:
                 response = await client.get(f"{self.base_url}/v1/health")
             return response.status_code == httpx.codes.OK
@@ -77,11 +95,11 @@ class ControlClient:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """调用控制服务中的指定工具。"""
-        async with httpx.AsyncClient(
-            headers=self._headers, timeout=call_timeout()
-        ) as client:
+        pooled = _pool.get()
+        async with (nullcontext(pooled) if pooled else connection_pool()) as client:
             response = await client.post(
                 f"{self.base_url}/v1/tools/{name}",
+                headers=self._headers,
                 json=arguments,
             )
         if response.status_code >= httpx.codes.BAD_REQUEST:

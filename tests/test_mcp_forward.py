@@ -94,7 +94,8 @@ async def test_unauthorized_backend_falls_back_and_is_reresolved(monkeypatch):
         async def __aexit__(self, *args):
             return None
 
-        async def post(self, url, json):
+        async def post(self, url, json, headers):
+            assert headers["Authorization"] == "Bearer expired-token"
             request = httpx.Request("POST", url)
             return httpx.Response(
                 status_code=401,
@@ -191,3 +192,18 @@ async def test_concurrent_first_calls_resolve_backend_once(monkeypatch):
 
     assert resolutions == 1
     assert all(result == {"forwarded": True} for result in results)
+
+
+@pytest.mark.asyncio
+async def test_managed_mcp_never_falls_back_to_a_different_database(monkeypatch):
+    from mitm_proxy_mcp import server
+
+    monkeypatch.setenv("MITMSCOPE_REQUIRE_CONTROL", "1")
+    local = AsyncMock(return_value={"wrong": True})
+    monkeypatch.setattr(server, "invoke_tool", local)
+    ready = AsyncMock()
+    ready.call_tool.return_value = {"running": True}
+    monkeypatch.setattr(server, "resolve_backend", AsyncMock(side_effect=[None, ready]))
+    assert (await server.dispatch_tool("proxy_status", {}))["success"] is False
+    assert (await server.dispatch_tool("proxy_status", {}))["running"] is True
+    local.assert_not_awaited()

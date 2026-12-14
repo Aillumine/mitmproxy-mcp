@@ -24,6 +24,7 @@ dev = [
 [project.scripts]
 mitmproxy-mcp = "mitm_proxy_mcp.server:main"
 mitmproxy-start = "mitm_proxy_mcp.cli.start:main"
+mitmscope-desktop = "mitm_proxy_mcp.control.desktop:main"
 mitmproxy-control = "mitm_proxy_mcp.control.main:main"
 proxy = "mitm_proxy_mcp.control.main:main_proxy"
 

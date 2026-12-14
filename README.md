@@ -4,7 +4,7 @@
 
 ## 功能特点
 
-- **本机网页**：Traffic / Mock / Android / iOS / Proxy，与 MCP 共用 `~/.mitmscope/` 数据库
+- **本机网页**：Traffic / Mock / Android / iOS / Proxy，与 MCP 共用所选目录里的数据库
 - **抓包**：HTTP/HTTPS，按域名、状态码、资源类型筛选；CONNECT 隧道不进列表
 - **WebSocket**：握手记成 `wss://`，后续帧单独入库；Socket.IO 可看 `0{sid}` / 事件；去掉 `permessage-deflate` 以免 App 连不上
 - **分类与预览**：顶栏 HTTP / Socket / HTML / JS / CSS / Image / Media；HTML body 可在原文和渲染之间切换
@@ -33,14 +33,14 @@
 ```
 
 - **MCP 服务**（`mitmproxy-mcp`）：Cursor 通过 stdio 调用；启动时自动探测控制服务，健康则 HTTP 转发，否则 fallback 直调 `tools/*`
-- **控制服务**（`mitmproxy-control`）：本地 FastAPI 服务，托管本机网页、管理代理进程与 `~/.mitmscope/` 下的流量/Mock 数据
+- **控制服务**（`mitmproxy-control`）：本地 FastAPI 服务，托管本机网页、管理代理进程与流量/Mock 数据
 - **代理进程**（`mitmproxy-start` / mitmdump）：实际抓包；控制服务模式下由 `proxy_start` 或 `--proxy` 拉起
 
 **Fallback：** 无健康控制服务时，MCP 行为与旧版一致（直调 `tools/*`，默认 `/tmp/*.db`）。
 
 ### 数据目录 `~/.mitmscope/`
 
-控制服务模式下，流量与 Mock 数据统一存放在用户目录：
+控制服务默认使用以下目录。T3 Code 可单独更改两个数据库的位置。
 
 | 文件 | 说明 |
 |------|------|
@@ -52,9 +52,25 @@
 
 > 不自动迁移 `/tmp` 旧库；需要历史数据请手动复制或重新抓包。
 
+### T3 Code 桌面端（macOS）
+
+使用已集成 MITMScope 的 T3 Code 版本。在本仓库根目录运行以下命令。
+
+```sh
+uv sync --frozen
+mkdir -p ~/.local/bin
+ln -s "$PWD/.venv/bin/mitmscope-desktop" ~/.local/bin/t3-mitmscope
+```
+
+T3 Code 打开时会复用正在运行的控制服务，必要时在后台启动。打开「设置 → 设备 → 网络抓包」可以查看状态、打开控制台或关闭下次自动启动。退出 T3 或关闭开关会保留运行中的共享服务，系统及设备代理设置保持不变。
+
+在「数据库文件夹」选择可写目录。此版本的控制服务下次启动时将从该目录打开或创建 `traffic.db` 和 `mock.db`。旧文件留在原处，可重新选择原目录。设置保存在 `~/.mitmscope/desktop.json`。如有另一个副本启动的控制服务，请先在原客户端正常退出它，再从 T3 启动。
+
+T3 的 MCP 服务器可直接使用本仓库 `.venv/bin/mitmproxy-mcp` 的绝对路径，环境变量设为 `MITMSCOPE_REQUIRE_CONTROL=1`。此模式在会话内复用本机连接，控制服务不可用时报告错误，避免访问另一份临时库。
+
 ### 本机网页
 
-控制服务托管一个本机网页控制台（流量 / Mock / 代理 / 设备），与 MCP **共用同一套** `~/.mitmscope/` 数据库（`traffic.db`、`mock.db`）。
+控制服务托管一个本机网页控制台（流量 / Mock / 代理 / 设备），与 MCP **共用同一套** 数据库（`traffic.db`、`mock.db`）。
 
 ```bash
 # 构建前端（产物写入 Python 包内的 webui/）

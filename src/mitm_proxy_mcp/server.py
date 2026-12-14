@@ -7,6 +7,7 @@ MCP 服务入口
 
 import asyncio
 import json
+import os
 from typing import Any
 
 import httpx
@@ -16,6 +17,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
 from .bridge import ControlClient, resolve_backend
+from .bridge.client import connection_pool
 from .control.dispatch import invoke_tool
 
 # 创建 MCP 服务器
@@ -65,8 +67,17 @@ async def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             return await backend.call_tool(name, arguments)
         except httpx.HTTPError as error:
-            logger.warning(f"控制服务调用失败，本次回退到本地分发: {error}")
+            logger.warning(f"控制服务调用失败: {error}")
             _reset_backend()
+    # Desktop requests must not fall back to /tmp or replay an uncertain write.
+    #
+    # 桌面端断连时不再回退到 /tmp 的另一份数据，也不重放可能已完成的写入。
+    if os.environ.get("MITMSCOPE_REQUIRE_CONTROL") == "1":
+        _reset_backend()
+        return {
+            "success": False,
+            "message": "MITMScope control service unavailable. Retry the request.",
+        }
     return await invoke_tool(name, arguments)
 
 
@@ -810,7 +821,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
 
 async def run_server():
     """运行 MCP 服务器"""
-    async with stdio_server() as (read_stream, write_stream):
+    async with connection_pool(), stdio_server() as (read_stream, write_stream):
         await server.run(
             read_stream,
             write_stream,

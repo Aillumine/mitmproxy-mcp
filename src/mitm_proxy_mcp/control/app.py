@@ -90,6 +90,7 @@ def create_app(
     list_tools: ToolLister = list_tool_names,
     proxy_status: ProxyStatus = proxy_status,
     read_runtime: RuntimeReader = default_read_runtime,
+    request_restart: Callable[[], bool] | None = None,
     get_listen_ip: ListenIpGetter = default_listen_ip,
 ) -> FastAPI:
     """创建使用 Bearer token 认证的本地控制服务。"""
@@ -119,6 +120,40 @@ def create_app(
         openapi_url=None,
     )
 
+    # Only the local helper may request a restart. UI cookies cannot interrupt capture.
+    #
+    # 重启会短暂打断共享抓包，只接受本机助手的凭据，不允许网页凭 Cookie 触发。
+    @app.post("/v1/desktop/apply-directory")
+    def apply_directory(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    ) -> dict[str, bool]:
+        from mitm_proxy_mcp.control.paths import DesktopPreferences
+
+        if (
+            _client_host(request) not in LOOPBACK_HOSTS
+            or not credentials
+            or credentials.credentials != token
+        ):
+            raise HTTPException(403, "desktop authorization required")
+        info = read_runtime()
+        if (
+            not request_restart
+            or not info
+            or info.pid != os.getpid()
+            or info.token != token
+        ):
+            raise HTTPException(409, "controller changed")
+        try:
+            directory = DesktopPreferences.read().checked_database_dir()
+        except (OSError, ValueError) as exc:
+            raise HTTPException(422, "invalid database folder") from exc
+        if str(directory / "traffic.db") == info.traffic_db:
+            raise HTTPException(409, "already applied")
+        if not request_restart():
+            raise HTTPException(409, "capture owned by another client")
+        return {"ok": True}
+
     @app.post("/v1/ui/session")
     def ui_session(request: Request, response: Response) -> dict[str, bool]:
         if _client_host(request) not in LOOPBACK_HOSTS:
@@ -142,9 +177,11 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return {"devices": SQLiteTrafficStore().devices()}
 
-    @app.delete("/v1/ui/devices/{client_ip}/traffic", dependencies=[Depends(require_token)])
+    @app.delete(
+        "/v1/ui/devices/{client_ip}/traffic", dependencies=[Depends(require_token)]
+    )
     def clear_device_traffic(client_ip: str) -> dict[str, Any]:
-        # A separate route keeps scoped deletes from becoming global clears on older servers.
+        # A separate route prevents global clears on older servers.
         #
         # 设备清理使用独立路由，避免旧版服务忽略参数而执行全量清理。
         count = SQLiteTrafficStore().clear_device_traffic(client_ip)

@@ -38,9 +38,7 @@ def test_health_requires_valid_bearer_token():
         client.get("/v1/health", headers={"Authorization": "Bearer wrong"}).status_code
         == 401
     )
-    response = client.get(
-        "/v1/health", headers={"Authorization": "Bearer secret"}
-    )
+    response = client.get("/v1/health", headers={"Authorization": "Bearer secret"})
     assert response.status_code == 200
     assert response.json() == {
         "ok": True,
@@ -66,9 +64,7 @@ def test_runtime_omits_bearer_token():
     """运行时端点绝不暴露控制服务 token。"""
     from mitm_proxy_mcp.control.app import create_app
 
-    client = TestClient(
-        create_app(token="secret", read_runtime=lambda: _runtime())
-    )
+    client = TestClient(create_app(token="secret", read_runtime=lambda: _runtime()))
 
     response = client.get("/v1/runtime", headers={"Authorization": "Bearer secret"})
 
@@ -197,3 +193,34 @@ def test_events_is_not_implemented():
         client.get("/v1/events", headers={"Authorization": "Bearer secret"}).status_code
         == 501
     )
+
+
+def test_apply_requires_helper_and_valid_changed_folder(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from mitm_proxy_mcp.control.app import create_app
+    from mitm_proxy_mcp.control.paths import DesktopPreferences, ensure_mitmscope_dir
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    info = _runtime()
+    info.traffic_db = str(ensure_mitmscope_dir() / "traffic.db")
+    restart = Mock()
+    client = TestClient(
+        create_app("secret", read_runtime=lambda: info, request_restart=restart)
+    )
+    path = "/v1/desktop/apply-directory"
+    headers = {"Authorization": "Bearer secret"}
+    client.cookies.set("mitm_ui", "secret")
+    assert client.post(path).status_code == 403
+    assert client.post(path, headers=headers).status_code == 409
+    target = tmp_path / "new"
+    DesktopPreferences(directory=str(target)).save()
+    assert client.post(path, headers=headers).status_code == 422
+    restart.assert_not_called()
+    target.mkdir()
+    restart.return_value = False
+    assert client.post(path, headers=headers).status_code == 409
+    restart.reset_mock()
+    restart.return_value = True
+    assert client.post(path, headers=headers).status_code == 200
+    restart.assert_called_once()

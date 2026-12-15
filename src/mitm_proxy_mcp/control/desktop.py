@@ -53,8 +53,10 @@ async def run(action: str, directory: Path | None = None) -> dict:
         # Opening the console only needs the UI server, even if capture is disabled.
         #
         # 以前只能启动抓包才能打开离线控制台。查看历史记录只需控制服务，保留停止状态。
-        client = await resolve_backend(launch=start or action == "console")
+        client = await resolve_backend(launch=start or action in ("console", "apply"))
         if client is None:
+            if start or action in ("console", "apply") or read_runtime():
+                state["error"] = "unavailable"
             return state
         info = read_runtime()
         if (
@@ -62,13 +64,31 @@ async def run(action: str, directory: Path | None = None) -> dict:
             or info.base_url != client.base_url
             or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", info.base_url)
         ):
+            state["error"] = "unavailable"
             return state
         status = await client.call_tool("proxy_status", {})
         state["url"] = info.base_url
         state["activeDirectory"] = str(Path(info.traffic_db).parent)
-        # A shared controller can outlive T3. Do not interrupt another client.
+        if not isinstance(status.get("running"), bool):
+            state.update(error="unavailable", url=None)
+            return state
+        # Restart shared capture only on explicit apply.
         #
-        # 控制服务也可能由其他客户端启动。复用现有实例，不能为应用新目录中断其他客户端。
+        # 选目录只保存偏好，确认应用后才重启共享服务，并保留原来是否正在抓包。
+        if action == "apply" and state["activeDirectory"] != state["directory"]:
+            prefs.checked_database_dir()
+            state["running"] = status["running"]
+            if (
+                status["running"]
+                and status.get("port", info.proxy_port) != info.proxy_port
+            ):
+                state["error"] = "manual"
+                return state
+            await client.apply_directory()
+            async with asyncio.timeout(6):
+                while (current := read_runtime()) and current.token == info.token:
+                    await asyncio.sleep(0.1)
+            return await run("start" if status["running"] else "console")
         if (
             start
             and not status.get("running")
@@ -80,8 +100,22 @@ async def run(action: str, directory: Path | None = None) -> dict:
             )
             status = await client.call_tool("proxy_status", {})
         state["running"] = bool(status.get("running"))
+        if (
+            start
+            and not state["running"]
+            and state["activeDirectory"] == state["directory"]
+        ):
+            state["error"] = "start"
+    except (httpx.TimeoutException, TimeoutError):
+        state["error"] = "timeout"
+    except httpx.HTTPStatusError as exc:
+        state["error"] = (
+            "manual"
+            if action == "apply" and exc.response.status_code in (404, 405, 409)
+            else "unavailable"
+        )
     except httpx.HTTPError:
-        pass
+        state["error"] = "unavailable"
     return state
 
 
@@ -91,6 +125,7 @@ def main() -> None:
         "action",
         choices=(
             "status",
+            "apply",
             "console",
             "startup",
             "start",

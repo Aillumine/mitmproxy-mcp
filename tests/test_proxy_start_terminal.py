@@ -28,7 +28,8 @@ def test_build_terminal_do_script_quotes_for_applescript():
     assert script == (
         'tell application "Terminal"\n'
         "activate\n"
-        "do script \"cd '/tmp/proj \\\"x\\\"' && '/usr/bin/uv' 'run' 'mitmproxy-start'\"\n"
+        "do script \"cd '/tmp/proj \\\"x\\\"' && '/usr/bin/uv' "
+        "'run' 'mitmproxy-start'\"\n"
         "end tell\n"
     )
 
@@ -110,6 +111,7 @@ def test_proxy_start_uses_background_process_and_saves_pid(monkeypatch):
             return None
 
     sockets = FreeThenBusy()
+    monkeypatch.setattr(proxy_tools, "_owned_listener", None)
     opened = {}
 
     def fake_launch(cmd, project_root=None):
@@ -134,13 +136,18 @@ def test_proxy_start_uses_background_process_and_saves_pid(monkeypatch):
 
     result = proxy_tools.proxy_start(port=8888, setup_proxy=False)
 
-    assert opened["cmd"][:3] == ["/usr/bin/uv", "run", "mitmproxy-start"]
+    assert opened["cmd"][0] == str(
+        Path(proxy_tools.sys.executable).with_name("mitmproxy-start")
+    )
     assert "--port" in opened["cmd"]
     assert "--setup-proxy" not in opened["cmd"]
     assert result["success"] is True
     assert result["in_terminal"] is False
     assert result["pid"] == 4242
     assert opened["pid"] == 4242
+    assert proxy_tools.can_restart_capture(8888)
+    monkeypatch.setattr(proxy_tools, "_find_proxy_process_by_port", lambda port: 5252)
+    assert not proxy_tools.can_restart_capture(8888)
     assert "终端" not in result["message"]
 
 

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -19,23 +19,10 @@ from mitm_proxy_mcp.control.runtime import is_pid_alive, read_runtime
 POLL_INTERVAL_S = 0.1
 
 
-def _get_project_root() -> Path | None:
-    """从当前模块位置向上查找项目根目录。"""
-    current = Path(__file__).resolve()
-    while current != current.parent:
-        if (current / "pyproject.toml").is_file():
-            return current
-        current = current.parent
-    return None
-
-
 def _launch_control() -> subprocess.Popen[bytes] | None:
-    """在后台启动控制服务，并将输出追加到控制日志。"""
-    uv_command = shutil.which("uv")
-    if uv_command is None:
-        logger.warning("未找到 uv 命令，无法启动 mitmproxy-control")
-        return None
-
+    # Use the installed package, even when the source checkout has moved.
+    #
+    # 直接使用助手自己的解释器，避免依赖项目路径、当前目录和 uv 命令。
     log_path = control_log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     popen_kwargs: dict[str, object] = {
@@ -43,16 +30,19 @@ def _launch_control() -> subprocess.Popen[bytes] | None:
         "stdout": None,
         "stderr": subprocess.STDOUT,
         "start_new_session": True,
+        "env": {
+            **os.environ,
+            "PATH": os.pathsep.join(
+                [str(Path(sys.executable).parent), os.environ.get("PATH", "")]
+            ),
+        },
     }
-    project_root = _get_project_root()
-    if project_root is not None:
-        popen_kwargs["cwd"] = project_root
-
+    popen_kwargs["cwd"] = log_path.parent
     try:
         with log_path.open("a", encoding="utf-8") as log_file:
             popen_kwargs["stdout"] = log_file
             return subprocess.Popen(
-                [uv_command, "run", "mitmproxy-control"],
+                [sys.executable, "-m", "mitm_proxy_mcp.control.main"],
                 **popen_kwargs,
             )
     except OSError as error:

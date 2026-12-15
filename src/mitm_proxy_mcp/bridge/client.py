@@ -93,10 +93,17 @@ class ControlClient:
         except httpx.HTTPError:
             return False
 
+    async def apply_directory(self) -> None:
+        async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+            response = await client.post(
+                f"{self.base_url}/v1/desktop/apply-directory", headers=self._headers
+            )
+            response.raise_for_status()
+
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """调用控制服务中的指定工具。"""
         pooled = _pool.get()
-        async with (nullcontext(pooled) if pooled else connection_pool()) as client:
+        async with nullcontext(pooled) if pooled else connection_pool() as client:
             response = await client.post(
                 f"{self.base_url}/v1/tools/{name}",
                 headers=self._headers,

@@ -8,7 +8,7 @@ import os
 import shlex
 import socket
 import subprocess
-import sys  # noqa: F401
+import sys
 import time
 import webbrowser
 from pathlib import Path
@@ -23,6 +23,15 @@ from ..core.sqlite_store import SQLiteTrafficStore
 PID_FILE = Path("/tmp/mitmproxy-mcp.pid")
 TERMINAL_SCRIPT_PATH = Path("/tmp/mitmproxy-mcp-start.command")
 DEFAULT_UI_URL = "http://127.0.0.1:18765"
+_owned_listener: tuple[int, int] | None = None
+
+
+def can_restart_capture(port: int) -> bool:
+    # Discovery also sees proxies started outside this service. Never restart those.
+    #
+    # 端口探测也能看到其他客户端单独启动的代理，切换目录不能让它们中断。
+    pid = _find_proxy_process_by_port(port)
+    return pid is None or _owned_listener == (port, pid)
 
 
 class ProxyLaunch(NamedTuple):
@@ -177,18 +186,6 @@ def get_cert_info() -> dict[str, Any]:
             "message": "CA 证书未找到。请先运行: uv run mitmproxy-start",
             "install_instructions": helper.get_install_instructions(),
         }
-
-
-def _get_project_root() -> Path | None:
-    """获取项目根目录"""
-    # 从当前文件位置向上查找 pyproject.toml
-    current = Path(__file__).resolve()
-    while current != current.parent:
-        if (current / "pyproject.toml").exists():
-            return current
-        current = current.parent
-    # 如果找不到，返回 None（让 uv 自己处理）
-    return None
 
 
 def _save_pid(pid: int) -> None:
@@ -418,30 +415,16 @@ def proxy_start(
     except Exception:
         pass
 
-    # 查找 uv 命令
-    import shutil
-
-    uv_cmd = shutil.which("uv")
-    if not uv_cmd:
-        return with_setup_proxy_guard(
-            {
-                "success": False,
-                "message": "未找到 uv 命令。请确保已安装 uv: https://github.com/astral-sh/uv",
-            }
-        )
-
-    # 获取项目根目录（可选）
-    project_root = _get_project_root()
-
-    # 构建启动命令
-    # 使用 uv run，它会自动找到项目目录（通过 pyproject.toml）
-    cmd = [uv_cmd, "run", "mitmproxy-start", "--port", str(port)]
+    # Use the matching installed entry point even when Finder omits uv from PATH.
+    #
+    # 从当前环境启动配套代理，避免依赖源码目录和 Finder 的 uv 路径。
+    cmd = [str(Path(sys.executable).with_name("mitmproxy-start")), "--port", str(port)]
     if setup_proxy:
         cmd.append("--setup-proxy")
 
     try:
         _save_proxy_port(port)
-        launch = _launch_proxy(cmd, project_root)
+        launch = _launch_proxy(cmd, None)
         process = launch.process
         stderr_fd = launch.stderr_fd
         stderr_path = launch.stderr_path
@@ -533,6 +516,8 @@ def proxy_start(
                 }
             )
         if pid:
+            global _owned_listener
+            _owned_listener = (port, pid)
             _save_pid(pid)
 
         started_msg = f"代理已启动（PID: {pid}, 端口: {port}）。"

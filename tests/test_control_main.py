@@ -18,7 +18,7 @@ def _stub_control_startup(monkeypatch, tmp_path):
     written: list[RuntimeInfo] = []
     monkeypatch.setattr(main, "write_runtime", written.append)
     run = Mock()
-    monkeypatch.setattr(main.uvicorn, "run", run)
+    monkeypatch.setattr(main.uvicorn.Server, "run", run)
     open_browser = Mock()
     monkeypatch.setattr(main.webbrowser, "open", open_browser)
     return written, run, open_browser

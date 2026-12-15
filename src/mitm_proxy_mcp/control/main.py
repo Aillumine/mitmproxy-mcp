@@ -30,7 +30,11 @@ from mitm_proxy_mcp.control.runtime import (
     read_runtime,
     write_runtime,
 )
-from mitm_proxy_mcp.tools.proxy_tools import proxy_start, proxy_stop
+from mitm_proxy_mcp.tools.proxy_tools import (
+    can_restart_capture,
+    proxy_start,
+    proxy_stop,
+)
 
 CONTROL_HOST = "127.0.0.1"
 CONTROL_PORT = 18765
@@ -59,11 +63,16 @@ def cleanup(proxy_port: int | None = None) -> None:
     if info is None or info.pid != os.getpid():
         return
     port = info.proxy_port if proxy_port is None else proxy_port
-    clear_runtime()
+    # Keep discovery locked to this controller until its proxy releases the port.
+    #
+    # 等旧代理释放端口后再移除运行信息，避免新服务误用旧代理。
     try:
         proxy_stop(port=port)
     except Exception:
         pass
+    current = read_runtime()
+    if current and current.token == info.token:
+        clear_runtime()
 
 
 def register_shutdown_handlers(
@@ -144,8 +153,20 @@ def main(argv: list[str] | None = None) -> None:
         webbrowser.open(base_url)
     if args.proxy:
         schedule_proxy_start()
+
+    # Drain requests before releasing the old databases and restarting via the helper.
+    #
+    # 应用新目录时先处理完在途请求，释放旧数据库后由助手按原抓包状态重启。
+    def request_restart() -> bool:
+        if server.should_exit or not can_restart_capture(DEFAULT_PROXY_PORT):
+            return False
+        server.should_exit = True
+        return True
+
+    app = create_app(token, request_restart=request_restart)
+    server = uvicorn.Server(uvicorn.Config(app, host=CONTROL_HOST, port=port))
     try:
-        uvicorn.run(create_app(token), host=CONTROL_HOST, port=port)
+        server.run()
     finally:
         cleanup()
 

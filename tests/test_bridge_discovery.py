@@ -41,9 +41,7 @@ async def test_resolve_uses_healthy_runtime(monkeypatch):
         def __init__(self, **kwargs):
             super().__init__(transport=transport, **kwargs)
 
-    monkeypatch.setattr(
-        "mitm_proxy_mcp.bridge.discovery.read_runtime", lambda: info
-    )
+    monkeypatch.setattr("mitm_proxy_mcp.bridge.discovery.read_runtime", lambda: info)
     monkeypatch.setattr(
         "mitm_proxy_mcp.bridge.client.httpx.AsyncClient", MockAsyncClient
     )
@@ -294,7 +292,7 @@ async def test_resolve_returns_none_when_unhealthy(monkeypatch):
     assert await resolve_backend(launch=False) is None
 
 
-def test_launch_control_uses_uv_project_root_and_appends_to_control_log(
+def test_launch_control_uses_installed_python_and_appends_to_control_log(
     monkeypatch, tmp_path
 ):
     from mitm_proxy_mcp.bridge.discovery import _launch_control
@@ -302,10 +300,6 @@ def test_launch_control_uses_uv_project_root_and_appends_to_control_log(
     launches: list[tuple[list[str], dict[str, object]]] = []
     log_path = tmp_path / "control.log"
 
-    monkeypatch.setattr("mitm_proxy_mcp.bridge.discovery.shutil.which", lambda _: "/uv")
-    monkeypatch.setattr(
-        "mitm_proxy_mcp.bridge.discovery._get_project_root", lambda: tmp_path
-    )
     monkeypatch.setattr(
         "mitm_proxy_mcp.bridge.discovery.control_log_path", lambda: log_path
     )
@@ -316,8 +310,9 @@ def test_launch_control_uses_uv_project_root_and_appends_to_control_log(
 
     _launch_control()
 
-    assert launches[0][0] == ["/uv", "run", "mitmproxy-control"]
-    assert launches[0][1]["cwd"] == tmp_path
+    import sys
+
+    assert launches[0][0] == [sys.executable, "-m", "mitm_proxy_mcp.control.main"]
     assert launches[0][1]["start_new_session"] is True
     assert log_path.exists()
 

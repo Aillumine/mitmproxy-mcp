@@ -115,6 +115,9 @@ async def test_unavailable_service_can_still_disable_auto_start(desktop):
     state = await desktop.run("disable")
     assert not state["autoStart"] and not state["running"]
     assert state["url"] is None
+    assert state["error"] == "unavailable"
+    desktop.resolve_backend.side_effect = httpx.ReadTimeout("private detail")
+    assert (await desktop.run("start"))["error"] == "timeout"
 
 
 @pytest.mark.asyncio
@@ -141,3 +144,80 @@ async def test_open_console_does_not_start_capture_when_stopped(desktop, monkeyp
     client.call_tool.assert_awaited_once_with("proxy_status", {})
     assert state["url"] == client.base_url
     assert not state["running"] and not state["autoStart"]
+
+
+async def test_apply_folder_reopens_controller_and_preserves_capture(
+    desktop, tmp_path, monkeypatch
+):
+    from dataclasses import replace
+
+    folder = tmp_path / "new"
+    folder.mkdir()
+    await desktop.run("directory", folder)
+    client = AsyncMock()
+    client.base_url = "http://127.0.0.1:18765"
+    client.call_tool.side_effect = [
+        {"running": True},
+        {"running": False},
+        {"success": True},
+        {"running": True},
+    ]
+    runtime = RuntimeInfo(
+        1,
+        1,
+        client.base_url,
+        "secret",
+        str(tmp_path / "traffic.db"),
+        str(tmp_path / "mock.db"),
+        8888,
+        "device",
+        "today",
+    )
+    current = runtime
+
+    async def restart():
+        nonlocal current
+        current = replace(runtime, token="new", traffic_db=str(folder / "traffic.db"))
+
+    client.apply_directory.side_effect = restart
+    desktop.resolve_backend.return_value = client
+    monkeypatch.setattr(desktop, "read_runtime", lambda: current)
+    state = await desktop.run("apply")
+    assert state["activeDirectory"] == str(folder)
+    assert state["running"]
+    assert client.call_tool.await_args_list[2].args[1]["setup_proxy"] is False
+    client.call_tool.side_effect = [{"running": False}]
+    assert not (await desktop.run("apply"))["running"]
+    client.apply_directory.assert_awaited_once()
+
+
+async def test_apply_does_not_interrupt_a_different_proxy(
+    desktop, tmp_path, monkeypatch
+):
+    client = AsyncMock()
+    client.base_url = "http://127.0.0.1:18765"
+    client.call_tool.return_value = {"running": True, "port": 8999}
+    desktop.resolve_backend.return_value = client
+    info = RuntimeInfo(
+        1,
+        1,
+        client.base_url,
+        "secret",
+        str(tmp_path / "traffic.db"),
+        str(tmp_path / "mock.db"),
+        8888,
+        "device",
+        "today",
+    )
+    monkeypatch.setattr(desktop, "read_runtime", lambda: info)
+    paths.ensure_mitmscope_dir()
+    state = await desktop.run("apply")
+    assert state["error"] == "manual" and state["running"]
+    client.apply_directory.assert_not_awaited()
+    client.call_tool.return_value = {"running": False}
+    client.apply_directory.side_effect = httpx.HTTPStatusError(
+        "legacy",
+        request=httpx.Request("POST", client.base_url),
+        response=httpx.Response(405),
+    )
+    assert (await desktop.run("apply"))["error"] == "manual"

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { callTool, ensureSession, getJson } from './api';
+import ProxyRunButton, { type PendingAction } from './components/ProxyRunButton';
 import Android from './pages/Android';
 import Ios from './pages/Ios';
 import Mock from './pages/Mock';
@@ -87,14 +88,15 @@ export default function App() {
   const [page, setPage] = useState<NavId>('Traffic');
   const [focusMockId, setFocusMockId] = useState<string | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState<boolean | null>(null);
   const [runtimePort, setRuntimePort] = useState(DEFAULT_PROXY_PORT);
   const [listenHost, setListenHost] = useState(DEFAULT_PROXY_HOST);
   const [portInput, setPortInput] = useState(DEFAULT_PROXY_PORT);
   const [captureTarget, setCaptureTarget] = useState('');
   const [systemProxy, setSystemProxy] = useState<SystemProxy | null>(null);
   const statusRevision = useRef(0);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<PendingAction>(null);
+  const busy = pending !== null;
   const [sessionExpired, setSessionExpired] = useState(false);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
   const portTouchedRef = useRef(false);
@@ -181,12 +183,12 @@ export default function App() {
   }, [sessionReady, refreshStatus]);
 
   const control = systemProxy?.platform
-    ? systemProxyControl(systemProxy, running, captureTarget)
+    ? systemProxyControl(systemProxy, running === true, captureTarget)
     : null;
 
   async function toggleSystemProxy() {
     if (!systemProxy || busy) return;
-    setBusy(true);
+    setPending('system');
     setActionBanner(null);
     statusRevision.current++;
     try {
@@ -203,39 +205,36 @@ export default function App() {
       setActionBanner(err instanceof Error ? err.message : '系统代理切换失败');
     } finally {
       statusRevision.current++;
-      setBusy(false);
+      setPending(null);
     }
   }
 
-  async function onStart() {
-    setBusy(true);
+  async function toggleProxy() {
+    if (running === null || busy || sessionExpired) return;
+    const tool = running ? 'proxy_stop' : 'proxy_start';
+    const args = running ? { port: runtimePort } : startArgs(portInput, false, captureTarget);
+    setPending(running ? 'stop' : 'start');
     setActionBanner(null);
     try {
-      const result = await callTool<ToolEnvelope>('proxy_start', startArgs(portInput, false, captureTarget));
+      const result = await callTool<ToolEnvelope>(tool, args);
       if (result.success === false) {
-        setActionBanner(result.message ?? 'proxy_start failed');
+        setActionBanner(result.message ?? `${tool} failed`);
       }
-      await refreshStatus(0);
     } catch (err) {
-      setActionBanner(err instanceof Error ? err.message : 'proxy_start failed');
-    } finally {
-      setBusy(false);
+      setActionBanner(err instanceof Error ? err.message : `${tool} failed`);
     }
-  }
 
-  async function onStop() {
-    setBusy(true);
-    setActionBanner(null);
+    // Discard polls started before the command completed so a late reply cannot flip the action back.
+    //
+    // 之前启停期间的旧轮询可能覆盖新状态。命令结束后重新确认，避免按钮切回错误的操作。
+    statusRevision.current++;
+    setRunning(null);
     try {
-      const result = await callTool<ToolEnvelope>('proxy_stop', { port: runtimePort });
-      if (result.success === false) {
-        setActionBanner(result.message ?? 'proxy_stop failed');
-      }
       await refreshStatus(0);
     } catch (err) {
-      setActionBanner(err instanceof Error ? err.message : 'proxy_stop failed');
+      setActionBanner(err instanceof Error ? err.message : 'control unavailable');
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
@@ -271,7 +270,7 @@ export default function App() {
           <input
             className="toolbar-input topbar-port"
             id="proxy-port"
-            disabled={running || busy}
+            disabled={running !== false || busy}
             type="number"
             min={1}
             aria-label="proxy port"
@@ -296,12 +295,12 @@ export default function App() {
               </button>
             )}
           </div>
-          <button className="primary" type="button" disabled={busy || sessionExpired || running} onClick={() => void onStart()}>
-            启动
-          </button>
-          <button type="button" disabled={busy || sessionExpired || !running} onClick={() => void onStop()}>
-            停止
-          </button>
+          <ProxyRunButton
+            running={running}
+            pending={pending}
+            sessionExpired={sessionExpired}
+            onToggle={toggleProxy}
+          />
         </header>
         {sessionReady ? <ProxyAddress port={runtimePort} onHost={setListenHost} /> : null}
         {sessionExpired ? <p className="page-banner warn-banner">{SESSION_EXPIRED_MESSAGE}</p> : null}
@@ -323,7 +322,7 @@ export default function App() {
               onFocusConsumed={() => setFocusMockId(null)}
             />
           ) : page === 'Android' ? (
-            <Android proxyPort={resolveAndroidProxyPort(running, runtimePort, portInput)} />
+            <Android proxyPort={resolveAndroidProxyPort(running === true, runtimePort, portInput)} />
           ) : page === 'iOS' ? (
             <Ios />
           ) : page === 'Proxy' ? (

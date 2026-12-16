@@ -152,6 +152,26 @@ button:focus-visible {
   color: var(--muted);
 }
 
+.proxy-run {
+  flex: 0 0 64px;
+  padding: 4px 8px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--bg);
+  background: var(--accent);
+  border-color: transparent;
+}
+
+.proxy-run.stop {
+  background: var(--err);
+}
+
+.proxy-run:disabled {
+  background: var(--bg-2);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
 .switch-track {
   width: 30px;
   height: 17px;

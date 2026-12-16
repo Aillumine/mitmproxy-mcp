@@ -9,12 +9,14 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
+import psutil
 from pydantic import BaseModel
 
 from mitm_proxy_mcp.control.paths import mitmscope_dir
@@ -65,6 +67,19 @@ def discover_addresses() -> list[dict[str, str]]:
                 candidates.append(
                     dict(interface=interface, label=label, host=host, kind=kind)
                 )
+    elif sys.platform == "win32":
+        # Windows has no networksetup. Offer active IPv4 adapters for phones
+        # independently of whether system capture is enabled.
+        #
+        # Windows 按活动网卡提供手机可连接的 IPv4 地址，独立于本机系统代理开关。
+        stats = psutil.net_if_stats()
+        for name, addresses in psutil.net_if_addrs().items():
+            if name not in stats or not stats[name].isup:
+                continue
+            kind = "wifi" if re.search(r"wi-?fi|wlan|无线", name, re.I) else "ethernet"
+            for addr in addresses:
+                if addr.family == socket.AF_INET:
+                    candidates.append(dict(interface=name, label=name, host=addr.address, kind=kind))
     elif sys.platform.startswith("linux"):
         try:
             interfaces = json.loads(

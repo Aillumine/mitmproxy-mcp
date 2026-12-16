@@ -43,7 +43,28 @@ export function formatThrottleSummary(info: ThrottleInfo | null): string {
   return `弱网：${THROTTLE_LABELS[profile]} · ${latency}ms · ↓${down}kbps ↑${up}kbps`;
 }
 
+export type SystemProxy = {
+  platform: 'macOS' | 'Windows' | null;
+  enabled: boolean;
+  needs_restore: boolean;
+  service?: string | null;
+};
+
+export function systemProxyControl(state: SystemProxy, running: boolean, target: string) {
+  const label = state.platform === 'macOS' ? 'Mac 系统代理' : 'Windows 系统代理';
+  if (state.needs_restore) {
+    return { label: '恢复系统代理', disabled: false, hint: '上次未能完整恢复，请重试' };
+  }
+  if (state.enabled) {
+    return { label, disabled: false, hint: `关闭后恢复原系统代理设置${state.service ? ' · ' + state.service : ''}` };
+  }
+  const blocked = !setupProxyAllowed(target) ? DEVICE_PROXY_NOTE : !running ? '请先启动抓包代理' : '';
+  return { label, disabled: Boolean(blocked), hint: blocked || '开启后抓取本机流量，HTTPS 需要本机信任代理证书' };
+}
+
 export type HealthInfo = {
+  system_proxy?: SystemProxy;
+  proxy_port?: number | null;
   ok?: boolean;
   proxy_running?: boolean;
   proxy_host?: string;
@@ -100,9 +121,10 @@ export function mergeProxyView(
     captureTarget: '',
   },
 ): ProxyView {
-  const port = runtime
-    ? resolvePort(runtime.proxy_port, previous.port)
-    : previous.port;
+  // A custom listener can differ from the controller's startup port.
+  //
+  // 控制服务启动时的默认端口可能已变更，停止和切换代理应使用实际监听端口。
+  const port = resolvePort(health?.proxy_port, resolvePort(runtime?.proxy_port, previous.port));
   const captureTarget =
     runtime && typeof runtime.capture_target === 'string'
       ? runtime.capture_target

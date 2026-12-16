@@ -42,7 +42,10 @@ def test_health_requires_valid_bearer_token():
         "/v1/health", headers={"Authorization": "Bearer secret"}
     )
     assert response.status_code == 200
-    assert response.json() == {
+    data = response.json()
+    assert data.pop("system_proxy")["enabled"] is False
+    assert data == {
+        "proxy_port": None,
         "ok": True,
         "version": "1.0.0",
         "proxy_running": True,

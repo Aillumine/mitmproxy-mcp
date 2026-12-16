@@ -95,7 +95,7 @@ async def list_tools() -> list[Tool]:
                     },
                     "setup_proxy": {
                         "type": "boolean",
-                        "description": "是否自动设置 Mac Wi-Fi 系统代理。默认 False：不修改、不覆盖本机系统代理",
+                        "description": "是否设置 macOS 或 Windows 系统代理并记录本机流量，默认关闭",
                         "default": False,
                     },
                 },

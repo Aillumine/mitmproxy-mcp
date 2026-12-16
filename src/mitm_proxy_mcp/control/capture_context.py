@@ -27,7 +27,12 @@ def set_capture_target(target: CaptureTarget) -> None:
 
 
 def resolve_setup_proxy(requested: bool) -> tuple[bool, str | None]:
-    """解析系统代理请求，避免设备抓包时修改 Mac 系统代理。"""
+    # Require explicit boolean opt-in, including requests from older clients
+    # that might otherwise send the truthy string "false".
+    #
+    # 只接受布尔值明确开启，防止旧客户端传入字符串 "false" 误开系统代理。
+    if not isinstance(requested, bool):
+        return False, "setup_proxy must be a boolean"
     if _target == "device" and requested:
-        return False, "capture_target=device forbids Mac system proxy"
+        return False, "capture_target=device forbids system proxy"
     return requested, None

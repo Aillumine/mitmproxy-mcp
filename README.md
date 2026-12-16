@@ -1,6 +1,6 @@
 # MITM Proxy MCP
 
-基于 MCP (Model Context Protocol) 的代理抓包服务，带本机网页控制台。支持 Android / iOS 真机与模拟器，以及 Mac 本机流量；Cursor 和浏览器都能查看、搜索、Mock HTTP/HTTPS 与 WebSocket。
+基于 MCP (Model Context Protocol) 的代理抓包服务，带本机网页控制台。支持 Android / iOS 真机与模拟器，以及 macOS 和 Windows 本机流量；Cursor 和浏览器都能查看、搜索、Mock HTTP/HTTPS 与 WebSocket。
 
 ## 功能特点
 
@@ -10,7 +10,7 @@
 - **分类与预览**：顶栏 HTTP / Socket / HTML / JS / CSS / Image / Media；HTML body 可在原文和渲染之间切换
 - **智能搜索**：搜索请求/响应内容，大响应分片读取
 - **AI 驱动**：用自然语言让助手分析接口、加 Mock
-- **默认不改 Mac 系统代理**：`proxy` / `--proxy` 只听 `8888`，真机请走 adb reverse 或设备 Wi‑Fi
+- **默认不改系统代理**：`proxy` / `--proxy` 只听 `8888`，真机请走 adb reverse 或设备 Wi‑Fi
 
 ## 架构
 
@@ -74,7 +74,7 @@ proxy
 uv run proxy
 ```
 
-`--proxy` 会启动控制服务、打开本机网页，并在后台拉起 `mitmproxy-start`（不另开终端、默认不改 Mac 系统代理）。只要网页、不要代理时用 `uv run mitmproxy-control --open`。
+`--proxy` 会启动控制服务、打开本机网页，并在后台拉起 `mitmproxy-start`（不另开终端、默认不改系统代理）。只要网页、不要代理时用 `uv run mitmproxy-control --open`。
 
 MCP 自动拉起控制服务时**不会**带 `--open` / `--proxy`，也不会弹出浏览器。在本机网页点「启动」也可以再拉起代理。
 
@@ -91,7 +91,7 @@ MCP 自动拉起控制服务时**不会**带 `--open` / `--proxy`，也不会弹
 | 复制 | cURL、接口 path、请求/响应头与参数 |
 | 清空 | 用页面 Clear；**重启代理不会清库** |
 
-图片 / 视频 / 音频走流式转发，列表里仍有 URL，body 可能为空。真机抓包时**不要**勾顶栏 `setup_proxy`。
+图片 / 视频 / 音频走流式转发，列表里仍有 URL，body 可能为空。抓手机时，保持顶栏的系统代理开关关闭即可。
 
 ### WebSocket Mock（WS / WSS）
 
@@ -191,11 +191,17 @@ Mock 页选择 **WebSocket 故障**（`mock_type=ws_fault`），即可对真实 
 
 故障配置在握手完成时捕获，编辑或停用后需**重新连接**；重新连接会重置条数、计时器和随机状态。断连会清理排队任务。每条连接最多暂存 1000 条或 8 MiB 消息，超出时用 1009 关闭，避免长时间卡顿耗尽内存。延迟重放的流量详情通过 `X-Mock-Rule` 标识故障规则，Mock 列表的 Hits 显示实际触发次数。
 
-### 真机抓包：禁止 Mac 系统代理
+### 手机和本机抓包
 
-真机（Android / iOS）抓包时，**不会也不应**设置 Mac Wi-Fi 系统代理，避免污染本机网络。推荐路径：mitm 只监听 + `android_reverse_proxy` / 设备 Wi-Fi 指向 Mac IP。
+默认仅记录外部设备流量。本机回环地址、Wi-Fi 和有线网卡地址不会单独占用设备标签，历史本机请求也会从列表和搜索中隐藏。通过 USB 转发且能确认由 adb 进程建立的连接会归入「Android · USB 转发」。其他无法区分来源的本地转发连接按本机处理。
 
-| 抓包目标 | Mac 系统代理（`setup_proxy`） |
+抓取电脑流量时，先启动代理，再打开顶栏的 **Mac 系统代理** 或 **Windows 系统代理**。开关即时生效。macOS 使用当前默认网络服务，Windows 使用当前用户的系统代理。只有遵循系统代理的应用会自动接入。HTTPS 解密需要本机信任代理证书。
+
+- 本机产生实际请求后，所有本机地址共用一个「本机」标签。请求详情保留原始 IP 和端口。
+- 关闭开关或停止代理时恢复原设置。异常退出后若看到「恢复系统代理」，点击即可重试恢复。
+- 页面 Clear 仅清空当前标签范围，关闭本机抓包时「全部设备」会保留隐藏的本机历史。MCP 的 `traffic_clear()` 仍清空全部记录。
+
+| 抓包目标 | 系统代理（`setup_proxy`） |
 |----------|-------------------------------|
 | `device`（真机） | **强制禁止** |
 | `simulator`（模拟器） | 默认 `false`；仅用户显式要求才允许 |
@@ -298,7 +304,7 @@ curl -fsSL https://raw.githubusercontent.com/Aillumine/mitmproxy-mcp/main/instal
 
 > "启动代理"
 
-Cursor 会调用 `proxy_start`，MCP 会自动探测或拉起 `mitmproxy-control`。默认**不**设置 Mac 系统代理。
+Cursor 会调用 `proxy_start`，MCP 会自动探测或拉起 `mitmproxy-control`。默认**不**设置系统代理。
 
 **方式二：全局别名（安装后自动配置）**
 
@@ -320,7 +326,7 @@ uv run mitmproxy-start
 ```
 
 <details>
-<summary><strong>可选：显式开启 Mac 系统代理</strong>（仅模拟器/本机抓包且用户明确要求时）</summary>
+<summary><strong>可选：显式开启本机系统代理</strong>（仅模拟器/本机抓包且用户明确要求时）</summary>
 
 ```bash
 uv run mitmproxy-start --setup-proxy
@@ -405,7 +411,7 @@ uv run mitmproxy-start --setup-proxy
 
 ### 第五步：停止抓包
 
-在 Cursor 中说「停止代理」，或运行 `proxy_stop`。若使用了 `--setup-proxy`，Mac 系统代理会自动关闭。
+在 Cursor 中说「停止代理」，或运行 `proxy_stop`。若使用了 `--setup-proxy`，会恢复本次启动前的系统代理设置。
 
 ---
 
@@ -413,7 +419,7 @@ uv run mitmproxy-start --setup-proxy
 
 | 工具 | 说明 |
 |-----|------|
-| `proxy_start` | **启动代理服务**（后台运行，默认不改 Mac 系统代理）|
+| `proxy_start` | **启动代理服务**（后台运行，默认不改系统代理）|
 | `proxy_stop` | **停止代理服务** |
 | `proxy_status` | 获取代理状态 |
 | `throttle_get` | 获取弱网档位（关闭 / 4G / 3G / 2G）|

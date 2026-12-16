@@ -26,8 +26,9 @@ export async function callTool<T = Record<string, unknown>>(
   return res.json() as Promise<T>;
 }
 
-export async function clearDeviceTraffic(ip: string): Promise<{ success: boolean }> {
-  const response = await fetch(`/v1/ui/devices/${encodeURIComponent(ip)}/traffic`, {
+export async function clearDeviceTraffic(ip: string | null): Promise<{ success: boolean }> {
+  const path = ip === null ? '/v1/ui/traffic' : `/v1/ui/devices/${encodeURIComponent(ip)}/traffic`;
+  const response = await fetch(path, {
     method: 'DELETE',
     credentials: 'include',
   });

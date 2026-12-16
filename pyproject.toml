@@ -11,6 +11,8 @@ dependencies = [
     "uvicorn>=0.40.0",
     "httpx>=0.28.1",
     "wsproto>=1.2.0",
+    "psutil>=6.0.0",
+    "filelock>=3.16.0",
 ]
 
 [project.optional-dependencies]

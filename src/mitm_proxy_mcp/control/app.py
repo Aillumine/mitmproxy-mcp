@@ -22,7 +22,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
 from mitm_proxy_mcp.android.device_names import device_names
-from mitm_proxy_mcp.control import webui_dir
+from mitm_proxy_mcp.control import system_proxy, webui_dir
 from mitm_proxy_mcp.control.capture_context import get_capture_target
 from mitm_proxy_mcp.control.dispatch import (
     UnknownToolError,
@@ -134,6 +134,38 @@ def create_app(
         )
         return {"ok": True}
 
+    @app.put("/v1/ui/system-proxy", dependencies=[Depends(require_token)])
+    def set_system_proxy(
+        request: Request, enabled: bool = Body(embed=True, strict=True)
+    ) -> dict:
+        # Never accept a destination from the browser. Only attach the OS to
+        # the verified local listener, and keep recovery available in device mode.
+        #
+        # 系统代理只允许指向后端确认的本地监听端口，网页不能指定地址。
+        # 真机模式禁止开启，但仍允许恢复先前的系统设置。
+        if _client_host(request) not in LOOPBACK_HOSTS:
+            raise HTTPException(403, "仅本机可以设置系统代理")
+        try:
+            if enabled:
+                if get_capture_target() == "device":
+                    raise HTTPException(409, "真机模式下不能开启系统代理")
+                info = proxy_status()
+                if not (info.get("running") and info.get("pid") and info.get("port")):
+                    raise HTTPException(409, "请先启动抓包代理")
+                system_proxy.enable(info["port"], info["pid"])
+            else:
+                system_proxy.disable()
+            return system_proxy.status()
+        except system_proxy.ProxyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(500, "系统代理切换失败，请检查网络设置和权限") from exc
+
+    @app.delete("/v1/ui/traffic", dependencies=[Depends(require_token)])
+    def clear_visible_traffic() -> dict:
+        count = SQLiteTrafficStore().clear(visible_only=True)
+        return {"success": True, "cleared_count": count}
+
     @app.get("/v1/ui/devices", dependencies=[Depends(require_token)])
     def devices(response: Response) -> dict[str, Any]:
         # A page reload and each poll need the current open sockets.
@@ -197,10 +229,13 @@ def create_app(
 
     @app.get("/v1/health", dependencies=[Depends(require_token)])
     def health() -> dict[str, Any]:
+        info = proxy_status()
         return {
             "ok": True,
             "version": "1.0.0",
-            "proxy_running": bool(proxy_status().get("running", False)),
+            "proxy_running": bool(info.get("running", False)),
+            "proxy_port": info.get("port"),
+            "system_proxy": system_proxy.status(),
             "pid": os.getpid(),
             "proxy_host": get_listen_ip(),
         }

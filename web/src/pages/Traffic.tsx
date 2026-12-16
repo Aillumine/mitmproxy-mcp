@@ -239,14 +239,14 @@ type TrafficProps = {
   onOpenMock?: (ruleId: string) => void;
 };
 
-export default function Traffic(props: TrafficProps) {
+export default function Traffic({ showComputer, ...props }: TrafficProps & { showComputer: boolean }) {
   // Remount the inspector and poll cursor together so late responses from the
   // previous device cannot populate the selected device's view.
   //
   // 切换设备时同时重建详情和轮询游标，避免前一台设备的迟到响应串入当前视图。
   return (
-    <DeviceTrafficTabs>
-      {(ip, revision) => <DeviceTraffic key={`${ip ?? 'all'}-${revision}`} {...props} ip={ip} />}
+    <DeviceTrafficTabs showComputer={showComputer}>
+      {(ip, revision) => <DeviceTraffic key={`${ip ?? (showComputer ? 'all' : 'phones')}-${revision}`} {...props} ip={ip} />}
     </DeviceTrafficTabs>
   );
 }
@@ -655,12 +655,10 @@ function DeviceTraffic({ onOpenMock, ip }: TrafficProps & { ip: string | null })
   }
 
   async function clearTraffic() {
-    const scope = ip === null ? '全部设备' : `设备 ${ip}`;
+    const scope = ip === null ? '全部可见设备' : ip === '@computer' ? '本机' : ip === '@adb' ? 'USB 转发设备' : `设备 ${ip}`;
     if (!window.confirm(`清空${scope}的全部抓包记录？`)) return;
     try {
-      const result: ToolEnvelope = ip === null
-        ? await callTool<ToolEnvelope>('traffic_clear')
-        : await clearDeviceTraffic(ip);
+      const result: ToolEnvelope = await clearDeviceTraffic(ip);
       if (result.success === false) {
         setBanner(toolError(result, 'clear failed'));
         return;

@@ -15,6 +15,7 @@ from mitmproxy.net import encoding as net_encoding
 
 from mitm_proxy_mcp.addon.ws_faults import FaultSession, FaultTransport
 from mitm_proxy_mcp.addon.ws_server import MockWebSocketServer, socketio_error
+from mitm_proxy_mcp.control import system_proxy
 from mitm_proxy_mcp.control.runtime import is_pid_alive
 from mitm_proxy_mcp.core.device_connections import (
     init_device_schema,
@@ -28,6 +29,7 @@ from mitm_proxy_mcp.core.throttle import (
     read_config,
     seconds_for_bytes,
 )
+from mitm_proxy_mcp.core.traffic_source import ADB, COMPUTER, device_key, is_adb_forward
 
 # Paths come from the environment so this module stays importable — and
 # therefore testable — instead of being generated as an f-string at runtime.
@@ -49,13 +51,7 @@ _BINARY_MIMES = {"application/octet-stream", "application/wasm"}
 MAX_TRAFFIC_ROWS = max(int(os.environ.get("MITMPROXY_MAX_ROWS") or 2000), 100)
 PRUNE_EVERY = 200
 
-# Only clients that are not this Mac get throttled. A phone reaches the proxy over
-# the LAN address, while the Mac's own system proxy points at loopback.
-#
-# 只对「不是本机」的客户端限速：手机通过局域网地址连代理，
-# 而 Mac 自己的系统代理指向回环地址。
-_LOOPBACK_PREFIXES = ("127.", "::ffff:127.")
-_LOOPBACK_HOSTS = {"::1", "localhost", "0.0.0.0", "::"}
+_connection_sources: dict[str, str] = {}
 
 _traffic_conn: sqlite3.Connection | None = None
 _mock_cache: dict = {"mtime": None, "rules": None}
@@ -379,25 +375,25 @@ def client_port(flow) -> int | None:
     return int(port) if isinstance(port, int) else None
 
 
+def _source(flow) -> str | None:
+    client_id = getattr(getattr(flow, "client_conn", None), "id", None)
+    return _connection_sources.get(client_id) or device_key(client_ip(flow) or None)
+
+
+def _skip_recording(flow) -> bool:
+    # Check the switch per response/frame, even on connections opened before
+    # the toggle. Forwarding and deliberate mock rules remain independent.
+    #
+    # 旧版不区分电脑请求，现按响应和消息逐条检查开关，已建立的长连接也立即生效。
+    # 关闭记录不阻断转发，也不改变用户配置的 Mock 行为。
+    return _source(flow) == COMPUTER and not system_proxy.capture_enabled(listener=True)
+
+
 def is_device_client(flow) -> bool:
-    """True only for an external device (phone), never for this Mac.
-
-    Throttling must never touch the Mac's own browsing: its system proxy points at
-    loopback, so anything from 127.x / ::1 is treated as local and left alone.
-    When the peer address cannot be read we also treat it as local — better to
-    under-throttle a phone than to slow down the machine running the proxy.
-
-    仅当客户端是外部设备（手机）时为 True，本机永远不是。
-    限速绝不能影响 Mac 自己上网：Mac 的系统代理指向回环地址，因此来自
-    127.x / ::1 的连接一律视为本机、不限速。取不到对端地址时同样按本机处理——
-    宁可漏限手机，也不能拖慢跑代理的这台机器。
-    """
-    ip = client_ip(flow)
-    if not ip:
-        return False
-    if ip in _LOOPBACK_HOSTS or ip.startswith(_LOOPBACK_PREFIXES):
-        return False
-    return True
+    # Avoid throttling the host even when a local app uses a LAN address.
+    #
+    # 原先只排除回环地址，本机应用连到自身网卡时也不能被手机弱网规则限速。
+    return _source(flow) not in (None, COMPUTER, ADB)
 
 
 def target_host(flow) -> str:
@@ -885,6 +881,9 @@ async def responseheaders(flow):
     # 强制流式转发，因而不受限速。
     if throttle_applies(flow) is not None:
         return
+    if _skip_recording(flow):
+        flow.response.stream = True
+        return
 
     content_type = _header_ci(res_headers, "content-type")
     if should_stream_body(content_type, flow.request.pretty_url, req_headers):
@@ -894,7 +893,7 @@ async def responseheaders(flow):
 
 
 async def response(flow):
-    if _is_connect_tunnel(flow):
+    if _is_connect_tunnel(flow) or _skip_recording(flow):
         return
     counter[0] += 1
     record_id = f"req-{counter[0]}"
@@ -945,15 +944,15 @@ async def response(flow):
         conn = _get_traffic_conn()
         ip = client_ip(flow)
         name = reported_device_name(req_headers)
-        if ip and name:
+        if ip and name and _source(flow) not in (COMPUTER, ADB):
             conn.execute("INSERT OR REPLACE INTO device_names (ip, name) VALUES (?, ?)", (ip, name))
         conn.execute("""
             INSERT OR REPLACE INTO traffic (
                 id, timestamp, method, url, domain, status,
                 resource_type, size, time_ms, request_headers,
                 request_body, request_body_size, response_headers, response_body, error,
-                client_port, client_ip, timing
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                client_port, client_ip, device_key, timing
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             record_id,
             time.time(),
@@ -972,6 +971,7 @@ async def response(flow):
             None,
             client_port(flow),
             ip or None,
+            _source(flow),
             # Keep capture time for polling; expose actual request start separately.
             #
             # 保留入库时间供轮询使用，另存请求开始时间，避免把响应完成误作触发。
@@ -1040,6 +1040,17 @@ def _stop_ws_faults(flow):
 def _record_connection(conn, client):
     if client.peername:
         ip, port = client.peername[:2]
+        source = device_key(ip)
+        if source == COMPUTER and is_adb_forward(client):
+            source = ADB
+        _connection_sources[client.id] = source
+        # Health checks only open a socket. Do not retain it as a device,
+        # even when the user opted in to recording computer requests.
+        #
+        # 端口探活只建连、不发请求。即使开启了本机抓包，也不为它保留设备记录。
+        if source == COMPUTER:
+            return
+        ip = source
         conn.execute(
             """INSERT OR REPLACE INTO device_connections
                (id, ip, port, connected_at, pid, active)
@@ -1084,6 +1095,7 @@ def client_connected(client):
 
 
 def client_disconnected(client):
+    _connection_sources.pop(client.id, None)
     with _get_traffic_conn() as conn:
         # Keep the latest disconnected socket per IP so devices remain visible
         # in the tab list until the user explicitly removes them.
@@ -1117,6 +1129,7 @@ def websocket_end(flow):
 
 
 def done():
+    _connection_sources.clear()
     with _get_traffic_conn() as conn:
         conn.execute(
             "UPDATE device_connections SET active = 0 WHERE pid = ?",
@@ -1151,6 +1164,8 @@ async def websocket_message(flow):
     session = _ws_fault_sessions.get(getattr(flow, "id", None))
     if session is not None and session.apply(msg):
         return
+    if _skip_recording(flow):
+        return
     rule_id = rule_id or (replay_ids[0] if replay_ids else None)
     metadata = getattr(flow, "metadata", {})
     if not rule_id and isinstance(metadata, dict):
@@ -1180,8 +1195,8 @@ async def websocket_message(flow):
                 id, timestamp, method, url, domain, status,
                 resource_type, size, time_ms, request_headers,
                 request_body, request_body_size, response_headers, response_body, error,
-                client_port, client_ip, timing
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                client_port, client_ip, device_key, timing
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 f"ws-{counter[0]}",
@@ -1201,6 +1216,7 @@ async def websocket_message(flow):
                 None,
                 client_port(flow),
                 client_ip(flow) or None,
+                _source(flow),
                 json.dumps({"requestTime": message_time}),
             ),
         )
@@ -1223,6 +1239,9 @@ def tls_failed_client(data):
     """
     try:
         conn_obj = getattr(data, "conn", None)
+        pseudo_flow = SimpleNamespace(client_conn=conn_obj)
+        if _skip_recording(pseudo_flow):
+            return
 
         # Fall back defensively: a failed handshake may not have got far enough
         # to carry an SNI, and an exception here would take down the proxy.
@@ -1238,13 +1257,6 @@ def tls_failed_client(data):
         counter[0] += 1
         record_id = f"tls-{counter[0]}"
 
-        # No http flow exists on a failed handshake, only the raw client connection —
-        # wrap it so client_port() can read .client_conn.peername like elsewhere.
-        #
-        # 握手失败时没有 http flow，只有原始的客户端连接对象——
-        # 包一层伪 flow，让 client_port() 能像别处一样读 .client_conn.peername。
-        pseudo_flow = SimpleNamespace(client_conn=conn_obj)
-
         conn = _get_traffic_conn()
         conn.execute(
             """
@@ -1252,8 +1264,8 @@ def tls_failed_client(data):
                 id, timestamp, method, url, domain, status, resource_type,
                 size, time_ms, request_headers, request_body,
                 request_body_size, response_headers, response_body, error,
-                client_port, client_ip
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                client_port, client_ip, device_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record_id,
@@ -1273,6 +1285,7 @@ def tls_failed_client(data):
                 str(error),
                 client_port(pseudo_flow),
                 client_ip(pseudo_flow) or None,
+                _source(pseudo_flow),
             ),
         )
         conn.commit()

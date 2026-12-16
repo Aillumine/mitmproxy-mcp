@@ -1,7 +1,7 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { deleteDevice, getJson } from '../api';
 
-type CaptureDevice = { ip: string; name?: string; port: number | null; connected: boolean };
+type CaptureDevice = { ip: string; group?: boolean; name?: string; port: number | null; connected: boolean };
 
 export function endpoint(ip: string, port?: number | null) {
   if (port == null) return ip;
@@ -34,9 +34,21 @@ function useDeviceData<T>(path: string, delay: number, initial: T) {
   return [data, setData] as const;
 }
 
+export function deviceTabs(devices: CaptureDevice[], names: Record<string, string>, showComputer: boolean) {
+  return [
+    { ip: null, label: '全部设备' },
+    ...devices.filter(({ ip }) => showComputer || ip !== '@computer').map(({ ip, name, port, group }) => ({
+      ip,
+      label: group && name ? name : `${names[ip] || name || '未知设备'} · ${endpoint(ip, port)}`,
+    })),
+  ];
+}
+
 export function DeviceTrafficTabs({
   children,
+  showComputer,
 }: {
+  showComputer: boolean;
   children: (ip: string | null, revision: number) => ReactNode;
 }) {
   const [{ devices }, setInventory] = useDeviceData('/v1/ui/devices', 2000, {
@@ -46,13 +58,7 @@ export function DeviceTrafficTabs({
   const [selected, select] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const tabs = [
-    { ip: null, label: '全部设备' },
-    ...devices.map(({ ip, name, port }) => ({
-      ip,
-      label: `${names[ip] || name || '未知设备'} · ${endpoint(ip, port)}`,
-    })),
-  ];
+  const tabs = deviceTabs(devices, names, showComputer);
   const current = tabs.some(tab => tab.ip === selected) ? selected : null;
   useEffect(() => {
     if (selected !== current) select(null);
@@ -125,7 +131,7 @@ export function DeviceTrafficTabs({
               <button
                 type="button"
                 className="device-tab-close"
-                aria-label={`删除设备 ${ip}`}
+                aria-label={`删除设备 ${label}`}
                 title="删除该设备及其全部抓包数据"
                 disabled={deleting === ip}
                 onClick={() => void handleDelete(ip)}

@@ -92,18 +92,17 @@ def test_sigterm_runs_the_shutdown_path():
         signal.signal(signal.SIGTERM, previous)
 
 
-def test_shutdown_restores_mac_proxy_on_any_exit(monkeypatch):
-    """代理正常退出（不经 KeyboardInterrupt）也必须恢复 Mac 系统代理。"""
+def test_shutdown_restores_runtime_toggle_on_any_exit(monkeypatch):
+    from unittest.mock import Mock
+
     from mitm_proxy_mcp.cli import start
 
-    calls = []
-    monkeypatch.setattr(start.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(start, "kill_port_process", lambda _port: False)
+    process = Mock(pid=1234)
+    process.poll.return_value = 1
+    disable = Mock()
+    monkeypatch.setattr(start.system_proxy, "disable", disable)
     monkeypatch.setattr(start, "check_port_available", lambda _port: True)
-    monkeypatch.setattr(start, "disable_mac_proxy", lambda: calls.append("off") or True)
-
-    start.shutdown_proxy(None, 8888, proxy_enabled=True)
-    assert calls == ["off"]
-
-    start.shutdown_proxy(None, 8888, proxy_enabled=False)
-    assert calls == ["off"], "没设置过系统代理时不应去动它"
+    start.shutdown_proxy(process, 8888)
+    disable.assert_called_once_with(pid=1234)
+    start.shutdown_proxy(None, 8888)
+    disable.assert_called_once()

@@ -9,10 +9,13 @@ from collections import deque
 from datetime import UTC
 from pathlib import Path
 
+import psutil
 import pytest
 import wsproto
 from wsproto import events
 
+from mitm_proxy_mcp.control import system_proxy
+from mitm_proxy_mcp.control.runtime import MITMDUMP_ENTRY
 from mitm_proxy_mcp.core.mock_store import MockRule, MockStore
 
 
@@ -63,7 +66,9 @@ class Client:
 
 
 @pytest.fixture
-def proxy(tmp_path):
+def proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     store = MockStore(tmp_path / "mock.db")
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
@@ -92,7 +97,7 @@ def proxy(tmp_path):
         [
             sys.executable,
             "-c",
-            "from mitmproxy.tools.main import mitmdump; mitmdump()",
+            MITMDUMP_ENTRY,
             *args,
         ],
         env=env,
@@ -112,6 +117,15 @@ def proxy(tmp_path):
                 if time.monotonic() > deadline:
                     pytest.fail("temporary proxy did not start")
                 time.sleep(0.05)
+        # Test clients originate on loopback. Provide the listener's opt-in
+        # snapshot under a temporary HOME without changing any OS settings.
+        #
+        # 测试请求来自回环地址，仅在临时用户目录写入当前监听进程的授权快照，
+        # 全程不修改系统设置。
+        system_proxy._save(dict(
+            pid=process.pid, port=port, started=psutil.Process(process.pid).create_time(),
+            service=None, enabled=True,
+        ))
         yield port, store
     finally:
         process.terminate()
@@ -638,3 +652,56 @@ def test_fault_binary_messages_survive_both_direction_delay(proxy, upstream):
         assert time.monotonic() - started >= 0.10
     finally:
         client.close()
+
+
+def test_live_toggle_filters_open_websocket_without_interrupting_it(
+    proxy, monkeypatch, tmp_path,
+):
+    from fastapi.testclient import TestClient
+
+    from mitm_proxy_mcp.control.app import create_app
+    from mitm_proxy_mcp.core.sqlite_store import SQLiteTrafficStore
+    from mitm_proxy_mcp.tools import proxy_tools
+
+    port, store = proxy
+    state = system_proxy._read()
+    assert proxy_tools._find_proxy_process_by_port(port) == state["pid"]
+    assert system_proxy._listener_started(port, state["pid"]) == state["started"]
+    # Keep the actual control API, child process and traffic database in
+    # the test. Replace only the OS settings to protect the developer's network.
+    #
+    # 使用真实的控制接口、代理进程和抓包库，只替换系统设置读写以保护本机网络。
+    (tmp_path / ".mitmscope" / "system-proxy.json").unlink()
+    monkeypatch.setenv("MITMPROXY_DB_PATH", str(tmp_path / "traffic.db"))
+    monkeypatch.setattr(proxy_tools, "PID_FILE", tmp_path / "proxy.pid")
+    proxy_tools._save_proxy_port(port)
+    settings = dict(server=None, enabled=None)
+    monkeypatch.setattr(system_proxy, "PLATFORM", "Windows")
+    monkeypatch.setattr(system_proxy, "_windows_read", settings.copy)
+    monkeypatch.setattr(system_proxy, "_windows_write", settings.update)
+    ui = TestClient(create_app("test", get_capture_target=lambda: "mac"))
+    ui.headers["Authorization"] = "Bearer test"
+    traffic = SQLiteTrafficStore()
+    assert traffic.devices() == []
+    rule(store, "server", "ws_server", {"messages": []})
+    rule(store, "reply", "ws_message", {
+        "direction": "client", "action": "reply",
+        "message_pattern": "test", "message_match_type": "contains",
+    }, body="ok")
+    client = Client(port)
+    try:
+        for enabled, text in [(False, "test-off"), (True, "test-on"), (False, "test-end")]:
+            response = ui.put("/v1/ui/system-proxy", json={"enabled": enabled})
+            assert response.json()["enabled"] is enabled, response.text
+            client.send(text)
+            assert client.text() == "ok"
+        assert settings == dict(server=None, enabled=None)
+        assert ui.get("/v1/ui/devices").json()["devices"] == []
+        assert ui.delete("/v1/ui/traffic").json()["cleared_count"] == 0
+        assert ui.put("/v1/ui/system-proxy", json={"enabled": True}).is_success
+        assert [device["ip"] for device in traffic.devices()] == ["@computer"]
+        assert [row.request_body for row in traffic.query() if row.method == "WS"
+                and row.request_body] == [b"test-on"]
+    finally:
+        client.close()
+        system_proxy.disable()

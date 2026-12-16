@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from mitm_proxy_mcp.control.paths import MITMSCOPE_DIR_MODE, runtime_json_path
 
 # runtime.json 保存控制服务 Bearer token，只允许当前用户读写。
 RUNTIME_FILE_MODE = 0o600
+MITMDUMP_ENTRY = "from mitmproxy.tools.main import mitmdump; mitmdump()"
 
 
 @dataclass
@@ -110,6 +112,13 @@ def is_pid_alive(pid: int) -> bool:
     """
     if pid <= 0:
         return False
+    # On Windows os.kill does not support the POSIX signal-zero probe.
+    #
+    # Windows 上不能用 POSIX 的零信号探测进程，改用只读的存活检查。
+    if sys.platform == "win32":
+        import psutil
+
+        return psutil.pid_exists(pid)
     try:
         os.kill(pid, 0)
     except OSError:
@@ -128,6 +137,8 @@ def reap(pid: int) -> None:
     并非自己启动的。
     """
     if pid <= 0:
+        return
+    if sys.platform == "win32":
         return
     try:
         os.waitpid(pid, os.WNOHANG)

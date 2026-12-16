@@ -262,3 +262,31 @@ async def test_device_clear_preserves_other_peers_and_mcp_contract(tmp_path, mon
         assert (await call("traffic_search", {"keyword": "new capture"}))["matches"][0]["request_id"] == "req-4"
         assert (await call("traffic_clear", {}))["cleared_count"] == 3
         assert (await call("traffic_list", {}))["requests"] == []
+
+
+def test_legacy_host_does_not_leak_into_phone_pages_or_search(tmp_path, monkeypatch):
+    from mitm_proxy_mcp.control import system_proxy
+    from mitm_proxy_mcp.core import traffic_source
+
+    monkeypatch.setattr(traffic_source, "_addresses", lambda _: {"192.168.130.197"})
+    enabled = False
+    monkeypatch.setattr(system_proxy, "capture_enabled", lambda: enabled)
+    store = SQLiteTrafficStore(tmp_path / "legacy.db")
+    for idx in range(14):
+        row = _record(idx, b"needle")
+        row.client_ip = "192.168.110.176" if idx < 2 else "192.168.130.197"
+        store.add(row)
+    with store._get_conn() as conn:
+        conn.execute("UPDATE traffic SET device_key = NULL")
+        conn.execute("INSERT INTO device_connections VALUES ('probe', '127.0.0.1', 1234, 1, 1, 0)")
+    assert [d["ip"] for d in store.devices()] == ["192.168.110.176"]
+    assert len(store) == 2
+    assert [r.id for r in store.query(limit=1, offset=1)] == ["req-0"]
+    assert store.search("needle", limit=1)[0]["request_id"] == "req-1"
+    assert not store.get_by_id("req-13")
+    assert not store.read_body("req-13", "response_body")
+    assert store.clear(visible_only=True) == 2
+    enabled = True
+    assert len(store) == 12
+    assert [d["ip"] for d in store.devices()] == ["@computer"]
+    assert store.remove_device("@computer") == 12

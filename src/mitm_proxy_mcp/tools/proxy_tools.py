@@ -5,22 +5,27 @@
 """
 
 import os
-import shlex
 import socket
 import subprocess
-import sys  # noqa: F401
+import sys
 import time
 import webbrowser
 from pathlib import Path
 from typing import IO, Any, NamedTuple
 
+import psutil
+
 from ..android.cert_injector import CertHelper
+from ..control import system_proxy
 from ..control.capture_context import resolve_setup_proxy
-from ..control.runtime import is_pid_alive, read_runtime, reap
+from ..control.runtime import MITMDUMP_ENTRY, is_pid_alive, read_runtime, reap
 from ..core.sqlite_store import SQLiteTrafficStore
 
-# PID 文件路径（用于跟踪代理进程）
-PID_FILE = Path("/tmp/mitmproxy-mcp.pid")
+# Windows has no shared /tmp directory. Preserve existing Unix PID files.
+#
+# Windows 没有共享的 /tmp 目录，其他平台继续沿用原路径。
+_PID_DIR = Path.home() / ".mitmscope" if sys.platform == "win32" else Path("/tmp")
+PID_FILE = _PID_DIR / "mitmproxy-mcp.pid"
 TERMINAL_SCRIPT_PATH = Path("/tmp/mitmproxy-mcp-start.command")
 DEFAULT_UI_URL = "http://127.0.0.1:18765"
 
@@ -260,6 +265,12 @@ def _signal_process_tree(pid: int, sig: int) -> None:
     进程组。只对脚本发信号会让 mitmdump 变成孤儿继续占着 8888 端口，导致下次
     启动失败。pgid == pid 的判断保证不会误伤无关进程组。
     """
+    if sys.platform == "win32":
+        try:
+            psutil.Process(pid).terminate()
+        except psutil.NoSuchProcess:
+            pass
+        return
     try:
         pgid = os.getpgid(pid)
     except OSError:
@@ -279,27 +290,23 @@ def _signal_process_tree(pid: int, sig: int) -> None:
 
 
 def _is_proxy_process(pid: int) -> bool:
-    # Validate executable tokens, not substrings: a reused PID may belong to control.
+    # Native launchers and the Python entry point have different argv.
+    # Match whole arguments to avoid treating the controller as a proxy.
     #
-    # 检查可执行文件参数而非子串，避免复用 PID 或控制服务被当成代理。
+    # Windows 启动器与 Python 入口参数不同。只匹配完整参数，
+    # 避免把路径包含项目名的控制服务识别成监听代理。
     try:
-        result = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        tokens = shlex.split(result.stdout)
-        return (
-            result.returncode == 0
-            and any(
-                Path(token).name
+        process = psutil.Process(pid)
+        tokens = process.cmdline()
+        return process.is_running() and (
+            tokens[1:3] == ["-c", MITMDUMP_ENTRY]
+            or any(
+                Path(t).name.removesuffix(".exe")
                 in {"mitmdump", "mitmproxy", "mitmweb", "mitmproxy-start"}
-                for token in tokens[:2]
+                for t in tokens[:2]
             )
-            and is_pid_alive(pid)
         )
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (psutil.Error, OSError):
         return False
 
 
@@ -307,6 +314,7 @@ def _save_proxy_port(port: int) -> None:
     # Remember custom starts separately from PID identity; status must query their port.
     #
     # 单独记录自定义启动端口；状态查询不能固定检查 8888，PID 仍须验证身份。
+    PID_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     PID_FILE.with_suffix(".port").write_text(str(port))
 
 
@@ -327,35 +335,39 @@ def _configured_proxy_port() -> int:
 
 
 def _find_proxy_process_by_port(port: int = 8888) -> int | None:
-    # Previously any port user counted; require a live proxy owning a TCP listener.
+    # Only inspect listeners. Opening a test socket on every health poll
+    # used to create a phantom loopback device and churn its source port.
     #
-    # 原先任意端口占用者都会被接受；现在要求存活的代理进程持有 TCP 监听。
+    # 原先轮询时反复连接代理，生成不断变换端口的回环设备。
+    # 仅检查实际监听套接字和进程身份，避免健康检查制造抓包数据。
     try:
-        result = subprocess.run(
-            ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        for value in result.stdout.split():
-            pid = int(value)
-            if _is_proxy_process(pid):
-                with socket.create_connection(("127.0.0.1", port), timeout=1):
-                    return pid
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    return None
+        if sys.platform == "win32":
+            pids = [
+                c.pid for c in psutil.net_connections(kind="tcp")
+                if c.status == psutil.CONN_LISTEN and c.laddr.port == port and c.pid
+            ]
+        else:
+            result = subprocess.run(
+                ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+                capture_output=True, text=True, timeout=5,
+            )
+            pids = [int(value) for value in result.stdout.split()]
+        return next((pid for pid in pids if _is_proxy_process(pid)), None)
+    except (OSError, ValueError, subprocess.SubprocessError, psutil.Error):
+        return None
 
 
 def proxy_start(
     port: int = 8888, setup_proxy: bool = False, open_ui: bool = False
 ) -> dict[str, Any]:
     """
+    Start the listener before applying any explicitly requested OS proxy.
+
     后台启动代理服务，不另开终端窗口。
 
     Args:
         port: 代理端口，默认 8888
-        setup_proxy: 是否自动设置 Mac Wi-Fi 系统代理，默认 False（不覆盖本机代理）
+        setup_proxy: 是否自动设置本机系统代理，默认 False（不覆盖本机代理）
         open_ui: 代理就绪后是否打开本机控制台网页，默认 False（网页「启动」会传 True）
 
     Returns:
@@ -436,8 +448,6 @@ def proxy_start(
     # 构建启动命令
     # 使用 uv run，它会自动找到项目目录（通过 pyproject.toml）
     cmd = [uv_cmd, "run", "mitmproxy-start", "--port", str(port)]
-    if setup_proxy:
-        cmd.append("--setup-proxy")
 
     try:
         _save_proxy_port(port)
@@ -535,6 +545,19 @@ def proxy_start(
         if pid:
             _save_pid(pid)
 
+        # Start and live toggling share the same verified listener and rollback.
+        #
+        # 启动参数与运行中开关共用监听检查及回滚，避免设置失败后仍报告本机抓包成功。
+        if setup_proxy:
+            try:
+                system_proxy.enable(port, pid)
+            except Exception as exc:
+                setup_proxy = False
+                return with_setup_proxy_guard({
+                    "success": False, "pid": pid, "port": port,
+                    "message": f"代理已启动，但设置系统代理失败：{exc}",
+                })
+
         started_msg = f"代理已启动（PID: {pid}, 端口: {port}）。"
         ui_url = None
         if open_ui:
@@ -548,7 +571,7 @@ def proxy_start(
                 "success": True,
                 "message": started_msg
                 + (
-                    "\n⚠️  注意：Mac 浏览器访问 HTTPS 网站需要安装 CA 证书。"
+                    "\n⚠️  注意：本机浏览器访问 HTTPS 网站需要安装 CA 证书。"
                     + "在浏览器中访问 http://mitm.it 下载并安装证书。"
                     if setup_proxy
                     else ""
@@ -558,7 +581,7 @@ def proxy_start(
                 "in_terminal": launch.in_terminal,
                 "ui_url": ui_url,
                 "certificate_hint": (
-                    "Mac 浏览器访问 HTTPS 网站需要安装 CA 证书。"
+                    "本机浏览器访问 HTTPS 网站需要安装 CA 证书。"
                     "访问 http://mitm.it 下载。"
                 ),
             }
@@ -628,6 +651,11 @@ def proxy_stop(port: int = 8888) -> dict[str, Any]:
             "message": f"代理已停止（PID: {pid}）",
             "pid": pid,
         }
+
+    try:
+        system_proxy.disable(pid=pid)
+    except Exception as exc:
+        return {"success": False, "message": f"系统代理恢复失败，监听仍保留：{exc}"}
 
     try:
         # 先尝试优雅退出（SIGTERM），按进程组发以带走 mitmdump

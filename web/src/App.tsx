@@ -9,15 +9,14 @@ import { resolveAndroidProxyPort } from './pages/androidState';
 import {
   DEFAULT_PROXY_HOST,
   DEFAULT_PROXY_PORT,
-  DEVICE_PROXY_NOTE,
   HEALTH_POLL_MS,
   formatProxyListen,
-  isDeviceTarget,
   isSessionExpired,
   mergeProxyView,
   nextUnauthorizedStreak,
   SESSION_EXPIRED_MESSAGE,
-  setupProxyAllowed,
+  systemProxyControl,
+  type SystemProxy,
   startArgs,
   type HealthInfo,
   type RuntimeInfo,
@@ -93,7 +92,8 @@ export default function App() {
   const [listenHost, setListenHost] = useState(DEFAULT_PROXY_HOST);
   const [portInput, setPortInput] = useState(DEFAULT_PROXY_PORT);
   const [captureTarget, setCaptureTarget] = useState('');
-  const [setupProxy, setSetupProxy] = useState(false);
+  const [systemProxy, setSystemProxy] = useState<SystemProxy | null>(null);
+  const statusRevision = useRef(0);
   const [busy, setBusy] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
@@ -118,6 +118,7 @@ export default function App() {
   }, []);
 
   const refreshStatus = useCallback(async (streak: number): Promise<number> => {
+    const revision = statusRevision.current;
     const health = await getJson<HealthInfo>('/v1/health');
     const next = nextUnauthorizedStreak(streak, health.status);
     if (isSessionExpired(next)) {
@@ -132,6 +133,11 @@ export default function App() {
       if (isSessionExpired(runtimeStreak)) setSessionExpired(true);
       return runtimeStreak;
     }
+    // An older poll must not undo a successful switch or restore stale rows.
+    //
+    // 切换前发出的状态轮询可能迟到，不能让它恢复旧开关状态和已隐藏流量。
+    if (revision !== statusRevision.current) return next;
+    setSystemProxy(health.data.system_proxy ?? null);
     const view = mergeProxyView(health.data, runtime.data, {
       host: listenHostRef.current,
       port: runtimePortRef.current,
@@ -174,13 +180,38 @@ export default function App() {
     };
   }, [sessionReady, refreshStatus]);
 
-  const device = isDeviceTarget(captureTarget);
+  const control = systemProxy?.platform
+    ? systemProxyControl(systemProxy, running, captureTarget)
+    : null;
+
+  async function toggleSystemProxy() {
+    if (!systemProxy || busy) return;
+    setBusy(true);
+    setActionBanner(null);
+    statusRevision.current++;
+    try {
+      const response = await fetch('/v1/ui/system-proxy', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !systemProxy.enabled && !systemProxy.needs_restore }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '系统代理切换失败');
+      setSystemProxy(data);
+    } catch (err) {
+      setActionBanner(err instanceof Error ? err.message : '系统代理切换失败');
+    } finally {
+      statusRevision.current++;
+      setBusy(false);
+    }
+  }
 
   async function onStart() {
     setBusy(true);
     setActionBanner(null);
     try {
-      const result = await callTool<ToolEnvelope>('proxy_start', startArgs(portInput, setupProxy, captureTarget));
+      const result = await callTool<ToolEnvelope>('proxy_start', startArgs(portInput, false, captureTarget));
       if (result.success === false) {
         setActionBanner(result.message ?? 'proxy_start failed');
       }
@@ -196,7 +227,7 @@ export default function App() {
     setBusy(true);
     setActionBanner(null);
     try {
-      const result = await callTool<ToolEnvelope>('proxy_stop', { port: portInput });
+      const result = await callTool<ToolEnvelope>('proxy_stop', { port: runtimePort });
       if (result.success === false) {
         setActionBanner(result.message ?? 'proxy_stop failed');
       }
@@ -236,28 +267,35 @@ export default function App() {
           <span className="mono" title="当前设备连接地址（代理监听所有网卡）">
             {formatProxyListen(listenHost, runtimePort)}
           </span>
-          <span className="muted">{captureTarget || '—'}</span>
+          <label className="topbar-port-label" htmlFor="proxy-port">端口</label>
           <input
             className="toolbar-input topbar-port"
+            id="proxy-port"
+            disabled={running || busy}
             type="number"
             min={1}
             aria-label="proxy port"
-            value={portInput}
+            value={running ? runtimePort : portInput}
             onChange={(event) => {
               portTouchedRef.current = true;
               setPortInput(Number(event.target.value) || DEFAULT_PROXY_PORT);
             }}
           />
-          <label className="toolbar-check">
-            <input
-              type="checkbox"
-              checked={setupProxyAllowed(captureTarget) && setupProxy}
-              disabled={device}
-              onChange={(event) => setSetupProxy(event.target.checked)}
-            />
-            setup_proxy
-          </label>
-          {device ? <span className="muted">{DEVICE_PROXY_NOTE}</span> : null}
+          <div className="system-proxy">
+            {systemProxy && control && (
+              <button
+                type="button"
+                role={systemProxy.needs_restore ? undefined : 'switch'}
+                aria-checked={systemProxy.needs_restore ? undefined : systemProxy.enabled}
+                title={control.hint}
+                disabled={busy || sessionExpired || control.disabled}
+                onClick={() => void toggleSystemProxy()}
+              >
+                {control.label}
+                {!systemProxy.needs_restore && <span className="switch-track" aria-hidden="true" />}
+              </button>
+            )}
+          </div>
           <button className="primary" type="button" disabled={busy || sessionExpired || running} onClick={() => void onStart()}>
             启动
           </button>
@@ -273,6 +311,7 @@ export default function App() {
             <p className="workspace-placeholder muted">Connecting…</p>
           ) : page === 'Traffic' ? (
             <Traffic
+              showComputer={Boolean(systemProxy?.enabled)}
               onOpenMock={(id) => {
                 setFocusMockId(id);
                 setPage('Mock');

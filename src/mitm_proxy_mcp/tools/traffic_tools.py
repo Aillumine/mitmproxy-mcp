@@ -261,8 +261,7 @@ def traffic_clear() -> dict[str, Any]:
             "message": "代理未启动。请先运行: uv run mitmproxy-start",
         }
 
-    count = len(store)
-    store.clear()
+    count = store.clear()
 
     return {
         "success": True,

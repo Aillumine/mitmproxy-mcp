@@ -17,6 +17,7 @@ import {
   SESSION_EXPIRED_MESSAGE,
   setupProxyAllowed,
   startArgs,
+  systemProxyControl,
   THROTTLE_LABELS,
   THROTTLE_PROFILES,
 } from './proxyState';
@@ -196,5 +197,24 @@ describe('throttle helpers', () => {
         upload_kbps: 250,
       }),
     ).toBe('弱网：3G · 100ms · ↓750kbps ↑250kbps');
+  });
+});
+
+describe('system proxy control', () => {
+  const mac = { platform: 'macOS', enabled: false, needs_restore: false } as const;
+
+  it('uses the server platform and listener port', () => {
+    expect(systemProxyControl(mac, true, 'mac')).toMatchObject({ label: 'Mac 系统代理', disabled: false });
+    expect(systemProxyControl({ ...mac, platform: 'Windows' }, true, 'mac').label).toBe('Windows 系统代理');
+    expect(mergeProxyView({ proxy_port: 9999 }, { proxy_port: 8888 }).port).toBe(9999);
+  });
+
+  it('guards enabling but always permits restoration', () => {
+    expect(systemProxyControl(mac, true, 'device').disabled).toBe(true);
+    expect(systemProxyControl(mac, false, 'mac').disabled).toBe(true);
+    expect(systemProxyControl({ ...mac, enabled: true }, true, 'device').disabled).toBe(false);
+    expect(systemProxyControl({ ...mac, needs_restore: true }, false, 'device')).toMatchObject({
+      label: '恢复系统代理', disabled: false,
+    });
   });
 });

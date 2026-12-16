@@ -123,9 +123,58 @@ button:focus-visible {
   background: var(--accent);
 }
 
-.topbar-port {
-  width: 72px;
-  flex: 0 0 72px;
+.topbar-port-label {
+  margin-left: 8px;
+  color: var(--muted);
+}
+
+.topbar .topbar-port {
+  width: 76px;
+  flex: 0 0 76px;
+}
+
+.system-proxy {
+  margin-left: auto;
+}
+
+.system-proxy button[role="switch"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+}
+
+.system-proxy button:disabled {
+  cursor: not-allowed;
+  color: var(--muted);
+}
+
+.switch-track {
+  width: 30px;
+  height: 17px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #485365;
+}
+
+.switch-track::before {
+  content: "";
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+[aria-checked="true"] .switch-track {
+  background: var(--accent);
+}
+
+[aria-checked="true"] .switch-track::before {
+  transform: translateX(13px);
 }
 
 .workspace {

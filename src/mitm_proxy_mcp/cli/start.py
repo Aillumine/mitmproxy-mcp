@@ -6,11 +6,10 @@ MITM Proxy 启动脚本
 
 命令：
   mitmproxy-start              只启动代理
-  mitmproxy-start --setup-proxy 启动代理并自动设置 Mac WiFi 代理
+  mitmproxy-start --setup-proxy 启动代理并自动设置本机系统代理
 """
 
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -20,7 +19,8 @@ from pathlib import Path
 
 from loguru import logger
 
-from ..control.runtime import is_pid_alive, read_runtime
+from ..control import system_proxy
+from ..control.runtime import MITMDUMP_ENTRY, is_pid_alive, read_runtime
 
 # 配置 loguru
 logger.remove()
@@ -116,102 +116,6 @@ def get_local_ip() -> str:
     
     # 方法4: 如果都失败，返回回环地址
     return "127.0.0.1"
-
-
-def get_wifi_service_name() -> str | None:
-    """获取 Mac 当前 Wi-Fi 网络服务名称"""
-    try:
-        # 获取所有网络服务
-        result = subprocess.run(
-            ["networksetup", "-listallnetworkservices"],
-            capture_output=True, text=True, timeout=5
-        )
-        for line in result.stdout.strip().split("\n"):
-            line = line.strip()
-            # 跳过标题行和被禁用的服务（带 * 前缀）
-            if line.startswith("An asterisk") or line.startswith("*"):
-                continue
-            # 查找 Wi-Fi 服务
-            if line.lower() in ("wi-fi", "wifi"):
-                return line
-        # 如果没找到精确匹配，返回默认值
-        return "Wi-Fi"
-    except Exception:
-        return "Wi-Fi"
-
-
-def enable_mac_proxy(port: int) -> bool:
-    """
-    开启 Mac 系统 Wi-Fi 代理（HTTP + HTTPS）
-
-    Args:
-        port: 代理端口号
-
-    Returns:
-        是否成功设置
-    """
-    service = get_wifi_service_name() or "Wi-Fi"
-    host = "127.0.0.1"
-    success = True
-
-    try:
-        # 设置 HTTP 代理
-        result = subprocess.run(
-            ["networksetup", "-setwebproxy", service, host, str(port)],
-            capture_output=True, text=True, timeout=5
-        )
-        if result.returncode != 0:
-            logger.warning(f"    设置 HTTP 代理失败: {result.stderr.strip()}")
-            success = False
-
-        # 设置 HTTPS 代理
-        result = subprocess.run(
-            ["networksetup", "-setsecurewebproxy", service, host, str(port)],
-            capture_output=True, text=True, timeout=5
-        )
-        if result.returncode != 0:
-            logger.warning(f"    设置 HTTPS 代理失败: {result.stderr.strip()}")
-            success = False
-
-        return success
-    except Exception as e:
-        logger.warning(f"    设置 Mac 代理出错: {e}")
-        return False
-
-
-def disable_mac_proxy() -> bool:
-    """
-    关闭 Mac 系统 Wi-Fi 代理（HTTP + HTTPS）
-
-    Returns:
-        是否成功关闭
-    """
-    service = get_wifi_service_name() or "Wi-Fi"
-    success = True
-
-    try:
-        # 关闭 HTTP 代理
-        result = subprocess.run(
-            ["networksetup", "-setwebproxystate", service, "off"],
-            capture_output=True, text=True, timeout=5
-        )
-        if result.returncode != 0:
-            logger.warning(f"    关闭 HTTP 代理失败: {result.stderr.strip()}")
-            success = False
-
-        # 关闭 HTTPS 代理
-        result = subprocess.run(
-            ["networksetup", "-setsecurewebproxystate", service, "off"],
-            capture_output=True, text=True, timeout=5
-        )
-        if result.returncode != 0:
-            logger.warning(f"    关闭 HTTPS 代理失败: {result.stderr.strip()}")
-            success = False
-
-        return success
-    except Exception as e:
-        logger.warning(f"    关闭 Mac 代理出错: {e}")
-        return False
 
 
 def resolve_db_paths() -> tuple[Path, Path]:
@@ -330,22 +234,17 @@ def install_sigterm_as_interrupt() -> None:
     signal.signal(signal.SIGTERM, _terminate)
 
 
-def shutdown_proxy(process, port: int, proxy_enabled: bool) -> None:
-    """Stop mitmdump, free the port, restore the Mac system proxy.
-
-    Runs from main()'s finally, so it also covers mitmdump exiting or crashing
-    on its own — not just Ctrl+C and proxy_stop's SIGTERM. Leaving it to the
-    KeyboardInterrupt branch meant any other exit path left the Mac system
-    proxy pointing at a dead port, which takes the whole machine offline.
-
-    停止 mitmdump、释放端口、恢复 Mac 系统代理。
-
-    放在 main() 的 finally 里执行，除了 Ctrl+C 和 proxy_stop 的 SIGTERM，
-    也覆盖 mitmdump 自己退出或崩溃的情况。原先只写在 KeyboardInterrupt 分支里，
-    其它退出路径都会让 Mac 系统代理继续指着已经死掉的端口，导致本机断网。
-    """
-    logger.info("\n")
-    logger.warning("    正在停止代理...")
+def shutdown_proxy(process, port: int) -> None:
+    # The UI can enable the system proxy after launch. Restore only this
+    # listener's settings, even on SIGTERM or an unexpected child exit.
+    #
+    # 原先仅按启动参数恢复代理，无法覆盖运行中打开开关的情况。
+    # 正常停止、收到终止信号或子进程崩溃时都只恢复该监听进程的设置。
+    if process is not None:
+        try:
+            system_proxy.disable(pid=process.pid)
+        except Exception as exc:
+            logger.error(f"系统代理恢复失败，请在控制台重试：{exc}")
 
     # 首先尝试通过 process 对象终止
     if process is not None:
@@ -365,35 +264,12 @@ def shutdown_proxy(process, port: int, proxy_enabled: bool) -> None:
         except Exception as e:
             logger.warning(f"    停止进程时出错: {e}")
 
-    # 等待一下，确保进程完全退出
-    time.sleep(0.5)
-
-    # 确保端口被释放（通过端口查找并杀死所有占用端口的进程）
-    try:
-        killed = kill_port_process(port)
-        if killed:
-            logger.opt(colors=True).success("    ✓ 端口已释放")
-        else:
-            # 再次检查端口是否真的被占用
-            if check_port_available(port):
-                logger.info("    ℹ️  端口未被占用")
-            else:
-                logger.warning("    ⚠️  端口可能仍被占用，请手动检查")
-    except Exception as e:
-        logger.warning(f"    清理端口时出错: {e}")
-
-    # 如果启动时设置了 Mac 代理，关闭时自动恢复
-    if proxy_enabled:
-        try:
-            if disable_mac_proxy():
-                logger.opt(colors=True).success("    ✓ Mac Wi-Fi 系统代理已关闭")
-            else:
-                logger.warning("    ⚠️  Mac 代理可能未完全关闭，请手动检查")
-        except Exception as e:
-            logger.warning(f"    关闭 Mac 代理时出错: {e}")
-
-    logger.opt(colors=True).success("    ✓ 代理已停止")
-    logger.info("")
+    # A port lookup can also return browsers connected through the proxy.
+    # Never kill clients when releasing our listener.
+    #
+    # 本机抓包时按端口查进程也会命中浏览器，关闭时只终止自己的监听进程。
+    if not check_port_available(port):
+        logger.warning(f"端口 {port} 仍被占用，请检查监听进程")
 
 
 def main():
@@ -406,14 +282,11 @@ def main():
         "--setup-proxy",
         action="store_true",
         default=False,
-        help="自动设置 Mac Wi-Fi 系统代理（启动时开启，关闭时恢复）",
+        help="设置 macOS 或 Windows 系统代理（停止时恢复）",
     )
     args = parser.parse_args()
 
     install_sigterm_as_interrupt()
-
-    # 标记是否需要在退出时恢复代理
-    proxy_enabled = False
 
     # ========== 欢迎界面 ==========
     logger.opt(colors=True).info("<magenta>╔════════════════════════════════════════════════════════════╗</magenta>")
@@ -463,24 +336,10 @@ def main():
     logger.info("    3. 设置 → 通用 → VPN与设备管理 → 安装描述文件")
     logger.info("    4. 设置 → 通用 → 关于本机 → 证书信任设置 → 启用 mitmproxy")
     logger.info("")
-    logger.opt(colors=True).info("    💻 Mac 系统代理:")
+    logger.opt(colors=True).info("    💻 本机系统代理:")
     logger.info("    默认不修改、不覆盖本机系统代理。")
     logger.info("    抓手机请在设备 Wi-Fi 里填写上面的服务器和端口。")
     logger.info("")
-
-    # ========== 设置 Mac 系统代理（可选） ==========
-    if args.setup_proxy:
-        logger.opt(colors=True).info(f"<cyan>{'═' * 60}</cyan>")
-        logger.opt(colors=True).info("<cyan>  设置 Mac Wi-Fi 系统代理</cyan>")
-        logger.opt(colors=True).info(f"<cyan>{'═' * 60}</cyan>\n")
-
-        if enable_mac_proxy(args.port):
-            proxy_enabled = True
-            logger.opt(colors=True).success(f"    ✓ 已设置 HTTP  代理 → 127.0.0.1:{args.port}")
-            logger.opt(colors=True).success(f"    ✓ 已设置 HTTPS 代理 → 127.0.0.1:{args.port}")
-        else:
-            logger.opt(colors=True).warning("    ⚠️  代理设置可能未完全生效，请检查系统偏好设置")
-        logger.info("")
 
     # ========== 启动 mitmproxy ==========
     logger.opt(colors=True).info(f"<cyan>{'═' * 60}</cyan>")
@@ -514,18 +373,12 @@ def main():
         logger.opt(colors=True).info(f"    📂 流量保存: <dim>{db_path}</dim>")
         logger.info("")
 
-        # 启动 mitmdump
-        # 使用 sys.executable 运行 mitmdump 脚本，忽略 shebang 中的错误路径
-        # 监听 0.0.0.0 以允许 iOS 模拟器和其他设备连接
-        mitmdump_cmd = shutil.which("mitmdump")
-        if mitmdump_cmd:
-            cmd = [sys.executable, mitmdump_cmd, *mitmdump_args(args.port, addon_path)]
-        else:
-            from mitmproxy.tools.main import mitmdump
-            sys.argv = ["mitmdump", *mitmdump_args(args.port, addon_path)]
-            mitmdump()
-            return
-        
+        # Windows installs native .exe launchers. Run the same proxy entry
+        # point in a child on every platform so cleanup survives a proxy crash.
+        #
+        # Windows 的启动器为原生 exe，不能交给 Python 解释器执行。
+        # 各平台统一用子进程启动，代理异常退出时仍能恢复系统设置。
+        cmd = [sys.executable, "-c", MITMDUMP_ENTRY, *mitmdump_args(args.port, addon_path)]
         process = subprocess.Popen(
             cmd,
             stdout=sys.stdout,
@@ -533,13 +386,26 @@ def main():
             env=os.environ.copy(),
         )
 
-        # 等待退出；停止走 finally 里的 shutdown_proxy()
+        if args.setup_proxy:
+            from ..tools.proxy_tools import _find_proxy_process_by_port
+
+            # Never point desktop apps at a port before its listener is ready.
+            #
+            # 旧版先改系统设置再启动代理，启动失败时会导致本机断网。
+            deadline = time.monotonic() + 10
+            while process.poll() is None and time.monotonic() < deadline:
+                if _find_proxy_process_by_port(args.port) == process.pid:
+                    system_proxy.enable(args.port, process.pid)
+                    break
+                time.sleep(0.2)
+            else:
+                raise system_proxy.ProxyError("未确认代理监听，未修改系统代理")
         process.wait()
 
     except KeyboardInterrupt:
         pass
     finally:
-        shutdown_proxy(process, args.port, proxy_enabled)
+        shutdown_proxy(process, args.port)
 
 
 if __name__ == "__main__":

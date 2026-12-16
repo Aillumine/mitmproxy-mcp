@@ -11,10 +11,29 @@ import sqlite3
 from pathlib import Path
 from threading import Lock
 
+from mitm_proxy_mcp.control import system_proxy
 from mitm_proxy_mcp.control.runtime import is_pid_alive
 
 from .device_connections import init_device_schema
 from .models import TrafficRecord
+from .traffic_source import ADB, COMPUTER, device_key, is_local
+
+_SOURCE = "COALESCE(device_key, legacy_device(client_ip))"
+
+
+def _scope(peer: str | None = None) -> tuple[str, list]:
+    # Apply the same scope before pagination, search and counts. Legacy records
+    # without any peer remain available under All devices.
+    #
+    # 设备范围在分页、搜索和计数前统一生效；无来源地址的旧记录仍归全部设备。
+    if peer is not None:
+        if peer == COMPUTER and not system_proxy.capture_enabled():
+            return "0", []
+        return f"{_SOURCE} = ?", [peer]
+    if system_proxy.capture_enabled():
+        return "1", []
+    return f"{_SOURCE} IS NOT ?", [COMPUTER]
+
 
 # 默认数据库路径
 DEFAULT_DB_PATH = Path("/tmp/mitmproxy-traffic.db")
@@ -62,6 +81,7 @@ class SQLiteTrafficStore:
         """获取数据库连接"""
         conn = sqlite3.connect(str(self.db_path), timeout=10)
         conn.row_factory = sqlite3.Row
+        conn.create_function("legacy_device", 1, device_key, deterministic=True)
         return conn
 
     def _init_db(self) -> None:
@@ -128,8 +148,8 @@ class SQLiteTrafficStore:
                         id, timestamp, method, url, domain, status,
                         resource_type, size, time_ms, request_headers,
                         request_body, request_body_size, response_headers,
-                        response_body, timing, error, client_port, package, client_ip
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        response_body, timing, error, client_port, package, client_ip, device_key
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     record.id,
                     record.timestamp,
@@ -150,6 +170,7 @@ class SQLiteTrafficStore:
                     record.client_port,
                     record.package,
                     record.client_ip,
+                    device_key(record.client_ip),
                 ))
                 conn.commit()
 
@@ -202,12 +223,8 @@ class SQLiteTrafficStore:
         # 限制最大返回数量为 10
         limit = min(limit, 10)
 
-        conditions = []
-        params = []
-
-        if filter_client_ip is not None:
-            conditions.append("client_ip = ?")
-            params.append(filter_client_ip)
+        scope, params = _scope(filter_client_ip)
+        conditions = [scope]
 
         if filter_domain:
             # 将通配符转换为 SQL LIKE 模式
@@ -296,8 +313,9 @@ class SQLiteTrafficStore:
     def get_by_id(self, record_id: str) -> TrafficRecord | None:
         """根据 ID 获取记录"""
         with self._get_conn() as conn:
+            scope, params = _scope()
             row = conn.execute(
-                "SELECT * FROM traffic WHERE id = ?", (record_id,)
+                f"SELECT * FROM traffic WHERE id = ? AND {scope}", [record_id, *params]
             ).fetchone()
 
             if row:
@@ -310,11 +328,13 @@ class SQLiteTrafficStore:
         #
         # 只要连接过或存在抓包数据的设备都会一直展示，直到用户手动删除；同一 IP 优先展示仍在线的最新端口。
         with self._get_conn() as conn:
+            scope, params = _scope()
             devices = {
                 row["ip"]: {"ip": row["ip"], "port": row["port"], "connected": False}
                 for row in conn.execute(
-                    """SELECT client_ip AS ip, client_port AS port, MAX(timestamp)
-                       FROM traffic WHERE client_ip IS NOT NULL GROUP BY client_ip"""
+                    f"""SELECT {_SOURCE} AS ip, client_port AS port, MAX(timestamp)
+                        FROM traffic WHERE client_ip IS NOT NULL AND {scope}
+                        GROUP BY ip""", params
                 )
             }
             conn_rows = conn.execute(
@@ -325,6 +345,12 @@ class SQLiteTrafficStore:
         live_pids = {row["pid"] for row in conn_rows if row["active"] and is_pid_alive(row["pid"])}
         for row in conn_rows:
             ip = row["ip"]
+            # Old health probes left persistent sockets. Only actual traffic
+            # can create a computer tab, even when the system proxy is enabled.
+            #
+            # 旧版健康检查会留下连接记录，开启系统代理后也只用真实请求生成本机标签。
+            if is_local(ip):
+                continue
             device = devices.setdefault(ip, {"ip": ip, "port": row["port"], "connected": False})
             device["port"] = row["port"]
             if row["active"] and row["pid"] in live_pids:
@@ -332,6 +358,9 @@ class SQLiteTrafficStore:
         for row in name_rows:
             if row["ip"] in devices:
                 devices[row["ip"]]["name"] = row["name"]
+        for key, label in ((COMPUTER, "本机"), (ADB, "Android · USB 转发")):
+            if key in devices:
+                devices[key].update(name=label, group=True)
         return sorted(devices.values(), key=lambda device: device["ip"])
 
     def clear_device_traffic(self, client_ip: str) -> int:
@@ -340,7 +369,8 @@ class SQLiteTrafficStore:
         清除该设备各个源端口的抓包记录，保留设备连接状态，后续请求仍出现在原 Tab。
         """
         with self._lock, self._get_conn() as conn:
-            return conn.execute("DELETE FROM traffic WHERE client_ip = ?", (client_ip,)).rowcount
+            scope, params = _scope(client_ip)
+            return conn.execute(f"DELETE FROM traffic WHERE {scope}", params).rowcount
 
     def remove_device(self, client_ip: str) -> int:
         """Remove a device tab and all of its stored traffic and metadata.
@@ -348,14 +378,13 @@ class SQLiteTrafficStore:
         删除设备及其全部抓包数据和元信息；后续若该设备再次产生流量或连接会自动重新出现。
         """
         with self._lock, self._get_conn() as conn:
-            cleared = conn.execute(
-                "DELETE FROM traffic WHERE client_ip = ?", (client_ip,)
-            ).rowcount
+            scope, params = _scope(client_ip)
+            cleared = conn.execute(f"DELETE FROM traffic WHERE {scope}", params).rowcount
             conn.execute("DELETE FROM device_connections WHERE ip = ?", (client_ip,))
             conn.execute("DELETE FROM device_names WHERE ip = ?", (client_ip,))
             return cleared
 
-    def clear(self) -> None:
+    def clear(self, *, visible_only: bool = False) -> int:
         """Empty the table and hand the freed pages back to the filesystem.
 
         DELETE alone only marks pages free, so a database that once held large
@@ -370,7 +399,12 @@ class SQLiteTrafficStore:
         """
         with self._lock:
             with self._get_conn() as conn:
-                conn.execute("DELETE FROM traffic")
+                # The UI cannot clear hidden computer history. Keep the MCP
+                # global clear contract and report the actual deleted count.
+                #
+                # 页面清空全部设备时保留已隐藏的本机历史；MCP 仍全量清空，并返回实际条数。
+                scope, params = _scope() if visible_only else ("1", [])
+                count = conn.execute(f"DELETE FROM traffic WHERE {scope}", params).rowcount
                 conn.execute("DELETE FROM device_names")
                 conn.execute("DELETE FROM device_connections WHERE active = 0")
                 conn.commit()
@@ -378,11 +412,15 @@ class SQLiteTrafficStore:
                     conn.execute("VACUUM")
                 except sqlite3.Error:
                     pass
+                return count
 
     def __len__(self) -> int:
         """返回当前记录数"""
         with self._get_conn() as conn:
-            return conn.execute("SELECT COUNT(*) FROM traffic").fetchone()[0]
+            scope, params = _scope()
+            return conn.execute(
+                f"SELECT COUNT(*) FROM traffic WHERE {scope}", params
+            ).fetchone()[0]
 
     def _row_to_record(self, row: sqlite3.Row) -> TrafficRecord:
         """将数据库行转换为 TrafficRecord"""
@@ -442,12 +480,8 @@ class SQLiteTrafficStore:
             search_in = ["url", "request_headers", "request_body", "response_headers", "response_body"]
 
         # 构建基础查询条件
-        base_conditions = []
-        base_params = []
-
-        if filter_client_ip is not None:
-            base_conditions.append("client_ip = ?")
-            base_params.append(filter_client_ip)
+        scope, base_params = _scope(filter_client_ip)
+        base_conditions = [scope]
 
         if method:
             base_conditions.append("UPPER(method) = UPPER(?)")
@@ -626,17 +660,19 @@ class SQLiteTrafficStore:
             return None
         
         with self._get_conn() as conn:
-            if field == "request_body":
-                sql = "SELECT request_body AS body, LENGTH(request_body) AS total_size FROM traffic WHERE id = ?"
-            else:
-                sql = "SELECT response_body AS body, LENGTH(response_body) AS total_size FROM traffic WHERE id = ?"
-            row = conn.execute(sql, (request_id,)).fetchone()
+            # A cached inspector ID must not expose hidden traffic after toggling.
+            #
+            # 关闭本机抓包后，已缓存的请求 ID 也不能再读到被隐藏的正文。
+            scope, params = _scope()
+            row = conn.execute(
+                f"SELECT {field} AS body FROM traffic WHERE id = ? AND {scope}",
+                [request_id, *params],
+            ).fetchone()
 
             if not row:
                 return None
 
             body = row["body"]
-            total_size = row["total_size"] or 0
 
             if body is None:
                 return {

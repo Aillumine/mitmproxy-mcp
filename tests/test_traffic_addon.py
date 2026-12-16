@@ -747,3 +747,48 @@ def test_devicelist_after_addon_reload(addon, monkeypatch):
     ]
     assert ui.delete("/v1/ui/devices/192.0.2.5").json() == {"success": True, "cleared_count": 0}
     assert ui.get("/v1/ui/devices").json()["devices"] == []
+
+
+def test_local_capture_and_usb_are_separate(addon, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from mitm_proxy_mcp.core import traffic_source
+    from mitm_proxy_mcp.core.sqlite_store import SQLiteTrafficStore
+
+    enabled = False
+    monkeypatch.setattr(addon.system_proxy, "capture_enabled", lambda **kw: enabled)
+    monkeypatch.setattr(traffic_source, "_addresses", lambda _: {"192.168.130.197", "10.110.10.20"})
+    monkeypatch.setattr(addon, "is_adb_forward", lambda c: c.id == "usb")
+    store = SQLiteTrafficStore(tmp_path / "traffic.db")
+    flow = _http_flow(method="GET", url="https://example.test/hello",
+                      host="example.test", content=b"needle")
+    for index, host in enumerate(("127.0.0.1", "::1", "::ffff:127.0.0.1",
+                                   "192.168.130.197", "::ffff:10.110.10.20")):
+        client = SimpleNamespace(peername=(host, 5000 + index), id=str(index), timestamp_start=index)
+        addon.client_connected(client)
+        flow.client_conn = client
+        assert not addon.is_device_client(flow)
+        run(addon.response(flow))
+        addon.tls_failed_client(SimpleNamespace(conn=client))
+        assert store.devices() == []
+        enabled = True
+        run(addon.response(flow))
+        assert len(store.devices()) == 1
+        assert store.devices()[0]["ip"] == "@computer"
+        assert len(store.query(filter_client_ip="@computer")) == index + 1
+        enabled = False
+        addon.client_disconnected(client)
+    with sqlite3.connect(store.db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM device_connections").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM traffic").fetchone()[0] == 5
+    assert not store.query()
+    assert not store.search("needle")
+    client = SimpleNamespace(peername=("127.0.0.1", 5050), id="usb", timestamp_start=10)
+    addon.client_connected(client)
+    flow.client_conn = client
+    run(addon.response(flow))
+    assert [d["ip"] for d in store.devices()] == ["@adb"]
+    assert store.query(filter_client_ip="@adb")[0].client_ip == "127.0.0.1"
+    enabled = True
+    assert store.clear_device_traffic("@computer") == 5
+    assert len(store) == 1
